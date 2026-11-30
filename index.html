@@ -879,6 +879,19 @@ window.abrirDoc=async function(id){
   if(w&&S&&S.tipo!=='gestor'&&window.NAV_ATUAL==='f-docs')fDocs();
 };
 
+// Abre o PDF de um holerite: a funcionária abre só o próprio (já compartilhado); a gestora, qualquer um.
+window.abrirHolerite=async function(id){
+  var w=null;
+  try{w=window.open('','_blank');}catch(x){}
+  var r=await hol('baixar',{id:id});
+  if(!r.ok||!r.j.url){
+    if(w)w.close();
+    alert((r.j&&r.j.mensagem)||'Não foi possível abrir o arquivo.');
+    return;
+  }
+  if(w){w.location.href=r.j.url;}else{window.location.href=r.j.url;}
+};
+
 // Documentos que pedem ação da funcionária: arquivo ainda não aberto ou assinatura pendente.
 // abertos=null quando não deu para consultar o histórico: aí só conta a assinatura.
 function docsNovos(docs,ass,abertos){
@@ -3352,7 +3365,8 @@ async function verTermosAssinados(){
   document.getElementById('ct').innerHTML=h;
 }
 
-// ── HOLERITES: helpers de PDF (PDF.js via CDN) ──
+// ── HOLERITES: separar o PDF por pessoa (PDF.js e pdf-lib via CDN) ──
+// HOLERITES-BLOCO-INICIO
 var _pdfJsLoaded=false;
 async function carregarPdfJs(){
   if(_pdfJsLoaded||window.pdfjsLib)return;
@@ -3369,63 +3383,197 @@ async function carregarPdfJs(){
   });
 }
 
-// Extrai texto de todas as páginas do PDF
-async function extrairTextoPdf(arrayBuffer){
-  // Usa pdfjsLib se disponível, senão retorna texto vazio para fallback manual
+var _pdfLibP=null;
+function carregarPdfLib(){
+  if(window.PDFLib)return Promise.resolve();
+  if(_pdfLibP)return _pdfLibP;
+  _pdfLibP=new Promise(function(res,rej){
+    var s=document.createElement('script');
+    s.src='https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js';
+    s.onload=function(){res();};
+    s.onerror=function(){_pdfLibP=null;rej(new Error('Não foi possível carregar o separador de PDF. Verifique a internet.'));};
+    document.head.appendChild(s);
+  });
+  return _pdfLibP;
+}
+
+// Texto de cada página do PDF (uma entrada por página). O PDF.js recebe uma CÓPIA dos bytes:
+// ele consome o buffer, e o original ainda é usado para separar as páginas.
+async function hlExtrairPaginas(arrayBuffer){
   if(!window.pdfjsLib){
     try{await carregarPdfJs();}catch(e){}
   }
-  if(!window.pdfjsLib)return '';
-  var pdf=await window.pdfjsLib.getDocument({data:arrayBuffer}).promise;
-  var texto='';
+  if(!window.pdfjsLib)return [];
+  var pdf=await window.pdfjsLib.getDocument({data:new Uint8Array(arrayBuffer.slice(0))}).promise;
+  var paginas=[];
   for(var i=1;i<=pdf.numPages;i++){
     var page=await pdf.getPage(i);
     var tc=await page.getTextContent();
-    texto+='=== PAGINA '+i+' ===\n';
-    texto+=tc.items.map(function(it){return it.str;}).join(' ')+'\n\n';
+    paginas.push(tc.items.map(function(it){return it.str;}).join(' '));
   }
-  return texto;
+  return paginas;
 }
 
-// Divide texto do PDF por funcionária comparando com lista do banco
-function dividirPorFuncionaria(textoPdf,funcionarias){
-  var partes=[];
-  // Normaliza nome para comparação
-  function norm(s){return (s||'').toUpperCase().replace(/\s+/g,' ').trim();}
+// Nome para comparar: sem acento, maiúsculas, só letras separadas por 1 espaço.
+function hlNorm(s){
+  return String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[^A-Z]+/g,' ').trim();
+}
+function hlEsc(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
 
-  var linhas=textoPdf.split('\n');
-  var paginasPorFunc={};
-  var paginaAtual=0;
-  var funcPaginaAtual=null;
-
-  for(var i=0;i<linhas.length;i++){
-    var l=linhas[i];
-    if(l.indexOf('=== PAGINA ')==0){
-      paginaAtual=parseInt(l.replace('=== PAGINA ','').replace(' ===',''));
-      continue;
+// O recibo da contabilidade (Domínio) traz o nome logo antes do rótulo "Nome do Funcionário".
+// Pega as palavras em MAIÚSCULAS coladas nesse rótulo. Se o layout for outro, não acha nada
+// (a página fica "não identificada" e a gestora escolhe): nunca chuta.
+function hlNomesNaPagina(texto){
+  var t=String(texto||'').replace(/\s+/g,' ');
+  var re=/Nome do Funcion[aá]rio/gi,m,achados=[],vistos={};
+  while((m=re.exec(t))!==null){
+    var antes=t.slice(0,m.index).trim().split(' ');
+    var nome=[];
+    for(var i=antes.length-1;i>=0&&nome.length<8;i--){
+      if(/^[A-ZÀ-Ý][A-ZÀ-Ý'.-]*$/.test(antes[i]))nome.unshift(antes[i]);
+      else break;
     }
-    // Verifica se alguma funcionária aparece nesta linha
-    for(var j=0;j<funcionarias.length;j++){
-      var f=funcionarias[j];
-      var nomeNorm=norm(f.nome);
-      if(nomeNorm.length>3&&l.toUpperCase().indexOf(nomeNorm)>=0){
-        if(!paginasPorFunc[f.id])paginasPorFunc[f.id]={func:f,paginas:[]};
-        if(paginasPorFunc[f.id].paginas.indexOf(paginaAtual)<0){
-          paginasPorFunc[f.id].paginas.push(paginaAtual);
-        }
-        break;
-      }
-    }
+    var n=hlNorm(nome.join(' '));
+    if(n.split(' ').length>=2&&!vistos[n]){vistos[n]=true;achados.push(n);}
   }
+  return achados;
+}
 
-  // Monta lista de resultados
-  Object.keys(paginasPorFunc).forEach(function(fid){
-    var item=paginasPorFunc[fid];
-    partes.push({func_id:parseInt(fid),func_nome:item.func.nome,paginas:item.paginas.sort(function(a,b){return a-b;})});
+// Plano B quando a página não tem o rótulo: procura, como palavras inteiras, nomes completos
+// que a gestora já confirmou antes (mapa vindo do servidor).
+function hlNomesPorMapa(texto,mapa){
+  var t=' '+hlNorm(texto)+' ',achados=[];
+  (mapa||[]).forEach(function(e){
+    if(e.nome_norm&&t.indexOf(' '+e.nome_norm+' ')>=0)achados.push(e);
   });
-
-  return partes;
+  return achados;
 }
+
+function hlDist(a,b){
+  var m=a.length,n=b.length,d=[],i,j;
+  for(i=0;i<=m;i++){d[i]=[i];}
+  for(j=1;j<=n;j++){d[0][j]=j;}
+  for(i=1;i<=m;i++){
+    for(j=1;j<=n;j++){
+      d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a.charAt(i-1)===b.charAt(j-1)?0:1));
+    }
+  }
+  return d[m][n];
+}
+
+// Sugere a funcionária do cadastro para um nome do PDF. Sempre por PALAVRA INTEIRA
+// ("ANA" não casa com "MARIANA"). É só sugestão: a gestora confere antes de salvar.
+function hlSugerir(nomePdf,funcs){
+  var tp=nomePdf.split(' ');
+  var iguais=funcs.filter(function(f){return hlNorm(f.nome)===nomePdf;});
+  if(iguais.length===1)return {func_id:iguais[0].id,motivo:'nome igual ao do cadastro',candidatos:[iguais[0].id]};
+  var contidos=funcs.map(function(f){
+    var tf=hlNorm(f.nome).split(' ').filter(Boolean);
+    return {f:f,n:tf.length,ok:tf.length>0&&tf.every(function(w){return tp.indexOf(w)>=0;})};
+  }).filter(function(x){return x.ok;}).sort(function(a,b){return b.n-a.n;});
+  if(contidos.length){
+    var ids=contidos.map(function(x){return x.f.id;});
+    if(contidos.length===1||contidos[0].n>contidos[1].n){
+      return {func_id:contidos[0].f.id,motivo:contidos[0].n===1?'só o primeiro nome confere':'nome confere',candidatos:ids};
+    }
+    return {func_id:null,motivo:'mais de uma funcionária combina',candidatos:ids};
+  }
+  var p1=tp[0];
+  var par=funcs.filter(function(f){
+    var a=hlNorm(f.nome).split(' ')[0]||'';
+    return a.length>=5&&p1.length>=5&&hlDist(a,p1)===1;
+  });
+  if(par.length===1)return {func_id:par[0].id,motivo:'nome parecido, confira a grafia',candidatos:[par[0].id]};
+  if(par.length>1)return {func_id:null,motivo:'mais de uma funcionária parecida',candidatos:par.map(function(f){return f.id;})};
+  return {func_id:null,motivo:'',candidatos:[]};
+}
+
+// Para cada página do PDF: quem é (nome no PDF) e para qual funcionária vai.
+// origem: 'mapa' = nome já confirmado antes | 'sugestao' = precisa de confirmação | '' = sem destino
+// problema: 'sem_nome' (não achei o nome) | 'varios_nomes' (página com mais de uma pessoa: nunca é enviada)
+function hlMontarPlano(paginasTexto,funcs,mapa){
+  var porNorm={},ativos={};
+  (mapa||[]).forEach(function(e){porNorm[e.nome_norm]=e.func_id;});
+  funcs.forEach(function(f){ativos[f.id]=true;});
+  return paginasTexto.map(function(txt,i){
+    var item={pagina:i+1,nomePdf:'',nomesPdf:[],func_id:null,origem:'',motivo:'',candidatos:[],problema:'',ignorar:false};
+    var nomes=hlNomesNaPagina(txt);
+    item.nomesPdf=nomes;
+    if(nomes.length>1){item.problema='varios_nomes';item.ignorar=true;return item;}
+    if(nomes.length===0){
+      var viaMapa=hlNomesPorMapa(txt,mapa).filter(function(e){return ativos[e.func_id];});
+      var fids={};
+      viaMapa.forEach(function(e){fids[e.func_id]=true;});
+      var lista=Object.keys(fids);
+      if(lista.length===1){item.nomePdf=viaMapa[0].nome_norm;item.func_id=parseInt(lista[0],10);item.origem='mapa';return item;}
+      if(lista.length>1){item.problema='varios_nomes';item.ignorar=true;return item;}
+      item.problema='sem_nome';
+      return item;
+    }
+    item.nomePdf=nomes[0];
+    var fid=porNorm[nomes[0]];
+    if(fid&&ativos[fid]){item.func_id=fid;item.origem='mapa';return item;}
+    var sg=hlSugerir(nomes[0],funcs);
+    item.candidatos=sg.candidatos;
+    item.motivo=sg.motivo;
+    if(sg.func_id){item.func_id=sg.func_id;item.origem='sugestao';}
+    return item;
+  });
+}
+
+// Erros que impedem salvar (lista vazia = pode salvar).
+function hlValidarPlano(plano,funcs){
+  var erros=[],porFunc={},incluidas=0;
+  plano.forEach(function(it){
+    if(it.problema==='varios_nomes'&&!it.ignorar){
+      erros.push('Página '+it.pagina+': tem mais de um nome e não pode ir para uma pessoa só.');
+      return;
+    }
+    if(it.ignorar)return;
+    if(!it.func_id){
+      erros.push('Página '+it.pagina+': escolha a funcionária ou marque "Não enviar esta página".');
+      return;
+    }
+    incluidas++;
+    if(it.nomePdf){
+      if(!porFunc[it.func_id])porFunc[it.func_id]={};
+      porFunc[it.func_id][it.nomePdf]=true;
+    }
+  });
+  Object.keys(porFunc).forEach(function(fid){
+    var nomes=Object.keys(porFunc[fid]);
+    if(nomes.length>1){
+      var f=funcs.filter(function(x){return String(x.id)===String(fid);})[0];
+      erros.push('Pessoas diferentes do PDF ('+nomes.join(' e ')+') estão indo para a mesma funcionária ('+(f?f.nome:fid)+'). Confira.');
+    }
+  });
+  if(!incluidas&&!erros.length)erros.push('Nenhuma página selecionada para envio.');
+  return erros;
+}
+
+// Junta as páginas de cada funcionária (um PDF por pessoa).
+function hlAgrupar(plano){
+  var g={},ordem=[];
+  plano.forEach(function(it){
+    if(it.ignorar||!it.func_id)return;
+    if(!g[it.func_id]){g[it.func_id]={func_id:it.func_id,paginas:[],nomePdf:''};ordem.push(it.func_id);}
+    g[it.func_id].paginas.push(it.pagina);
+    if(!g[it.func_id].nomePdf&&it.nomePdf)g[it.func_id].nomePdf=it.nomePdf;
+  });
+  return ordem.map(function(k){return g[k];});
+}
+
+// Novo PDF só com as páginas pedidas (1, 2, 3...). O PDF novo nasce vazio: não leva o título,
+// o autor nem nenhuma outra página do original.
+async function hlSepararPdf(PDFLib,docOriginal,paginas){
+  var dst=await PDFLib.PDFDocument.create();
+  var copias=await dst.copyPages(docOriginal,paginas.map(function(p){return p-1;}));
+  copias.forEach(function(pg){dst.addPage(pg);});
+  return await dst.save();
+}
+// HOLERITES-BLOCO-FIM
 
 // ── GESTORA: DOCUMENTOS / HOLERITES ──
 if(typeof window._docsAba==='undefined')window._docsAba='documentos';
@@ -3463,7 +3611,9 @@ async function gDocs(){
           +(hl.assinado_em?'<div style="font-size:11px;color:var(--t3)">Assinado em '+new Date(hl.assinado_em).toLocaleDateString('pt-BR')+'</div>':'')
           +'</div>'
           +(ass?'':'<button class="btn bp" style="font-size:12px;padding:10px 14px" onclick="gAssinarMeuHolerite('+hl.id+')"><i class="ti ti-check"></i> Confirmar assinatura</button>')
-          +'</div></div>';
+          +'</div>'
+          +(hl.tem_arquivo?'<button class="btn" style="width:100%;justify-content:center;margin-top:10px" onclick="abrirHolerite('+hl.id+')"><i class="ti ti-file-download"></i> Abrir o PDF do holerite</button>':'')
+          +'</div>';
       });
     }
     document.getElementById('ct').innerHTML=hG;
@@ -3724,8 +3874,10 @@ async function gDocs(){
           +'<div style="flex:1"><div style="font-weight:600;font-size:14px">'+func.nome+'</div>'
           +'<div style="font-size:11px;color:'+cor+';margin-top:2px">'+badge+'</div>'
           +(hl.assinado_em?'<div style="font-size:10px;color:var(--t3)">Assinado em: '+new Date(hl.assinado_em).toLocaleDateString('pt-BR')+'</div>':'')
+          +(hl.tem_arquivo?'<div style="font-size:10px;color:var(--t3)">PDF só dela'+(hl.paginas&&hl.paginas.length?' (pág. '+hl.paginas.join(', ')+' do arquivo enviado)':'')+'</div>':'<div style="font-size:10px;color:#B26A00">Sem arquivo guardado</div>')
           +'</div>'
           +'<div style="display:flex;gap:6px">'
+          +(hl.tem_arquivo?'<button class="btn" style="font-size:12px;padding:8px 12px" title="Ver o PDF desta funcionária" onclick="abrirHolerite('+hl.id+')"><i class="ti ti-file-search"></i></button>':'')
           +(hl.status==='pendente'?'<button class="btn bp" style="font-size:12px;padding:8px 12px" title="Marcar como compartilhado" onclick="marcarCompartilhado('+hl.id+')"><i class="ti ti-share"></i></button>':'')
           +(hl.status==='enviado'?'<button class="btn" style="font-size:12px;padding:8px 12px;background:var(--gl);border-color:var(--gd);color:var(--gd)" title="Marcar como assinado" onclick="marcarAssinado('+hl.id+')"><i class="ti ti-check"></i></button>':'')
           +'</div>'
@@ -3751,7 +3903,7 @@ async function gDocs(){
   }
 }
 
-// ── Processar PDF de holerites ──
+// ── Processar PDF de holerites: ler, CONFERIR com a gestora, separar por pessoa e guardar ──
 window.processarHoleritePdf=async function(input){
   var file=input.files[0];
   if(!file)return;
@@ -3760,44 +3912,142 @@ window.processarHoleritePdf=async function(input){
   var ano=parseInt(document.getElementById('hl-ano').value);
 
   prog.style.display='block';
+  prog.style.textAlign='center';
   prog.innerHTML='<i class="ti ti-loader ti-spin"></i> Lendo PDF...';
 
   try{
     var buf=await file.arrayBuffer();
-    prog.innerHTML='<i class="ti ti-loader ti-spin"></i> Extraindo texto das páginas...';
-    var texto=await extrairTextoPdf(buf);
+    input.value='';
+    prog.innerHTML='<i class="ti ti-loader ti-spin"></i> Lendo o nome em cada página...';
+    var paginas=await hlExtrairPaginas(buf);
 
-    if(!texto||texto.trim().length<50){
-      prog.innerHTML='⚠️ Não foi possível extrair texto do PDF. Verifique se é um PDF digital (não escaneado).';
+    if(!paginas.length||paginas.join('').trim().length<50){
+      prog.innerHTML='⚠️ Não foi possível ler o texto do PDF. Verifique se é um PDF digital (não escaneado).';
       return;
     }
 
-    // Busca funcionárias para fazer o match
-    var funcs=await gt('funcionarias','?ativa=eq.true&login=neq.admin'+eid()+'&select=id,nome');
-    prog.innerHTML='<i class="ti ti-loader ti-spin"></i> Identificando funcionárias no PDF...';
+    var funcs=await gt('funcionarias','?ativa=eq.true&login=neq.admin'+eid()+'&select=id,nome,filial_id&order=nome.asc');
+    var rn=await hol('nomes');
+    var mapa=(rn.ok&&rn.j&&rn.j.nomes)||[];
 
-    var partes=dividirPorFuncionaria(texto,funcs);
-
-    if(partes.length===0){
-      prog.innerHTML='⚠️ Nenhuma funcionária encontrada no PDF. Verifique se os nomes no PDF correspondem ao cadastro.';
-      return;
-    }
-
-    prog.innerHTML='<i class="ti ti-loader ti-spin"></i> Salvando ('+partes.length+' holerites encontrados)...';
-
-    // Cria o lote e um registro por funcionária encontrada (feito no servidor)
-    var ir=await hol('importar',{mes:mes,ano:ano,pdf_nome:file.name,func_ids:partes.map(function(p){return p.func_id;})});
-    if(!ir.ok){
-      prog.innerHTML='❌ '+((ir.j&&ir.j.mensagem)||'Não foi possível salvar os holerites.');
-      return;
-    }
-
-    prog.innerHTML='✅ '+partes.length+' holerites identificados para '+MESES[mes-1]+'/'+ano+'! Clique "Enviar todos" para mandar para assinatura.';
-    setTimeout(function(){gDocs();},2000);
+    window._hlPlano={plano:hlMontarPlano(paginas,funcs,mapa),funcs:funcs,buf:buf,file:file.name,mes:mes,ano:ano,salvando:false};
+    window.hlMostrarConferencia();
 
   }catch(e){
-    prog.innerHTML='❌ Erro ao processar PDF: '+(e.message||e);
+    prog.innerHTML='❌ Erro ao processar PDF: '+hlEsc(e.message||e);
     console.error(e);
+  }
+};
+
+// Tela de conferência: cada página do PDF, o nome que está nela e para quem vai.
+window.hlMostrarConferencia=function(){
+  var P=window._hlPlano;
+  if(!P)return;
+  var box=document.getElementById('hl-progresso');
+  if(!box)return;
+  box.style.display='block';
+  box.style.textAlign='left';
+  var erros=hlValidarPlano(P.plano,P.funcs);
+  var nomeDe=function(id){var f=P.funcs.filter(function(x){return x.id===id;})[0];return f?f.nome:'';};
+
+  var h='<div style="font-weight:700;font-size:14px;margin-bottom:4px;color:var(--t1)">Confira antes de salvar</div>'
+    +'<div style="font-size:12px;color:var(--t2);margin-bottom:8px">O PDF será separado por pessoa. Cada funcionária só poderá abrir o arquivo com as páginas dela, e só depois que você compartilhar.</div>';
+
+  P.plano.forEach(function(it,i){
+    var cor='var(--t2)',st='';
+    if(it.problema==='varios_nomes'){cor='#E24B4A';st='Esta página tem mais de um nome ('+hlEsc(it.nomesPdf.join(', '))+'). Não será enviada. Separe o PDF e tente de novo.';}
+    else if(it.ignorar){cor='var(--t2)';st='Esta página não será enviada.';}
+    else if(it.origem==='manual'){cor='var(--td)';st='Escolhida por você.';}
+    else if(it.origem==='mapa'){cor='var(--gd)';st='Nome reconhecido de envios anteriores.';}
+    else if(it.origem==='sugestao'){cor='#B26A00';st='Sugestão ('+hlEsc(it.motivo)+'). Confira se é a pessoa certa.';}
+    else if(it.problema==='sem_nome'){cor='#E24B4A';st='Não consegui ler o nome nesta página. Escolha a funcionária ou não envie.';}
+    else{
+      cor='#E24B4A';st='Esse nome não está no cadastro. Escolha a funcionária.';
+      if(it.candidatos&&it.candidatos.length){st+=' Possíveis: '+hlEsc(it.candidatos.map(nomeDe).join(', '))+'.';}
+    }
+    var travada=it.problema==='varios_nomes';
+    var opts='<option value=""'+((!it.func_id&&!it.ignorar)?' selected':'')+'>— escolher —</option>';
+    P.funcs.forEach(function(f){opts+='<option value="'+f.id+'"'+((it.func_id===f.id&&!it.ignorar)?' selected':'')+'>'+hlEsc(f.nome)+'</option>';});
+    opts+='<option value="-1"'+(it.ignorar?' selected':'')+'>Não enviar esta página</option>';
+    h+='<div style="padding:10px 0;border-top:1px solid var(--bd)">'
+      +'<div style="font-size:11px;color:var(--t2)">Página '+it.pagina+' do PDF</div>'
+      +'<div style="font-weight:700;font-size:13px;margin:2px 0 6px;word-break:break-word">'+(it.nomePdf?hlEsc(it.nomePdf):'Nome não identificado')+'</div>'
+      +'<select style="width:100%;padding:9px;border:1px solid var(--bd);border-radius:8px;font-size:14px"'+(travada?' disabled':'')+' onchange="hlTrocar('+i+',this.value)">'+opts+'</select>'
+      +'<div style="font-size:11px;color:'+cor+';margin-top:4px">'+st+'</div>'
+      +'</div>';
+  });
+
+  if(erros.length){
+    h+='<div style="border-top:1px solid var(--bd);padding-top:8px;font-size:12px;color:#E24B4A">'+erros.map(function(e){return '• '+hlEsc(e);}).join('<br>')+'</div>';
+  }
+  h+='<div style="display:flex;gap:8px;margin-top:12px">'
+    +'<button class="btn" style="flex:1;justify-content:center" onclick="hlCancelar()">Cancelar</button>'
+    +'<button class="btn bp" style="flex:2;justify-content:center"'+(erros.length?' disabled':'')+' onclick="hlConfirmar()"><i class="ti ti-check"></i> Confirmar e salvar</button>'
+    +'</div>';
+  box.innerHTML=h;
+};
+
+window.hlTrocar=function(i,val){
+  var P=window._hlPlano;
+  if(!P||!P.plano[i])return;
+  var it=P.plano[i];
+  if(val==='-1'){it.ignorar=true;it.func_id=null;}
+  else if(val===''){it.ignorar=false;it.func_id=null;it.origem='';}
+  else{it.ignorar=false;it.func_id=parseInt(val,10);it.origem='manual';}
+  window.hlMostrarConferencia();
+};
+
+window.hlCancelar=function(){
+  window._hlPlano=null;
+  var box=document.getElementById('hl-progresso');
+  if(box){box.style.display='none';box.innerHTML='';}
+};
+
+// Separa o PDF por pessoa, guarda cada arquivo no armazenamento privado e registra o lote.
+window.hlConfirmar=async function(){
+  var P=window._hlPlano;
+  if(!P||P.salvando)return;
+  if(hlValidarPlano(P.plano,P.funcs).length){window.hlMostrarConferencia();return;}
+  P.salvando=true;
+  var box=document.getElementById('hl-progresso');
+  box.style.textAlign='center';
+  var grupos=hlAgrupar(P.plano);
+  var enviados=[];
+  try{
+    box.innerHTML='<i class="ti ti-loader ti-spin"></i> Separando as páginas por pessoa...';
+    await carregarPdfLib();
+    var doc=await window.PDFLib.PDFDocument.load(P.buf);
+    var itens=[];
+    for(var i=0;i<grupos.length;i++){
+      var g=grupos[i];
+      box.innerHTML='<i class="ti ti-loader ti-spin"></i> Guardando o arquivo '+(i+1)+' de '+grupos.length+'...';
+      var bytes=await hlSepararPdf(window.PDFLib,doc,g.paginas);
+      var pr=await hol('preparar_arquivo');
+      if(!pr.ok)throw new Error((pr.j&&pr.j.mensagem)||'Não foi possível preparar o envio.');
+      var fd=new FormData();
+      fd.append('cacheControl','3600');
+      fd.append('',new Blob([bytes],{type:'application/pdf'}));
+      var up=await fetch(pr.j.upload_url,{method:'PUT',body:fd});
+      if(!up.ok)throw new Error('Não foi possível guardar o arquivo. Tente de novo.');
+      enviados.push(pr.j.path);
+      itens.push({func_id:g.func_id,nome_pdf:g.nomePdf,paginas:g.paginas,arquivo_path:pr.j.path});
+    }
+    box.innerHTML='<i class="ti ti-loader ti-spin"></i> Registrando os holerites...';
+    var ir=await hol('importar',{mes:P.mes,ano:P.ano,pdf_nome:P.file,itens:itens});
+    if(!ir.ok)throw new Error((ir.j&&ir.j.mensagem)||'Não foi possível salvar os holerites.');
+
+    var resumo=grupos.map(function(g){
+      var f=P.funcs.filter(function(x){return x.id===g.func_id;})[0];
+      return hlEsc(f?f.nome:g.func_id)+' (pág. '+g.paginas.join(', ')+')';
+    }).join('; ');
+    window._hlPlano=null;
+    box.innerHTML='✅ '+grupos.length+' holerite(s) separados e guardados para '+MESES[P.mes-1]+'/'+P.ano+': '+resumo+'.<br>Ficam como Pendente até você compartilhar.';
+    setTimeout(function(){gDocs();},3500);
+  }catch(e){
+    console.error(e);
+    if(enviados.length){hol('descartar',{paths:enviados});}
+    P.salvando=false;
+    box.innerHTML='❌ '+hlEsc(e.message||e)+'<br><button class="btn" style="margin-top:8px" onclick="hlMostrarConferencia()">Voltar à conferência</button>';
   }
 };
 
@@ -4704,6 +4954,7 @@ async function fDocs(){
              +'<i class="ti ti-check"></i> Confirmar assinatura</button>'
             :'')
           +'</div>'
+          +(hl.tem_arquivo?'<button class="btn" style="width:100%;justify-content:center;margin-top:10px" onclick="abrirHolerite('+hl.id+')"><i class="ti ti-file-download"></i> Abrir o PDF do holerite</button>':'')
           +'</div>';
       });
     }
