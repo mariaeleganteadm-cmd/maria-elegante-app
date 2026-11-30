@@ -260,27 +260,6 @@ table td{padding:6px 4px;vertical-align:middle}
     </div>
     <button class="bl" id="abtn" onclick="authEntrar()">Entrar</button>
   </div>
-  <div id="lfd" style="display:none">
-    <div class="lf"><label>Telefone</label><input id="tel" type="tel" placeholder="35999990001" inputmode="numeric"></div>
-    <div id="sw" style="display:none">
-      <div class="lf"><label>Senha</label><input id="sen" type="password" placeholder="••••••"></div>
-      <div style="text-align:right;margin-top:-8px;margin-bottom:12px">
-        <button onclick="esqueciSenha()" style="background:none;border:none;color:#00695C;text-decoration:underline;font-size:13px;cursor:pointer;padding:4px">Esqueci minha senha</button>
-      </div>
-    </div>
-    <div id="sc" style="display:none">
-      <div class="lf"><label>Criar senha (mín. 4 caracteres)</label><input id="sn1" type="password" placeholder="••••••"></div>
-      <div class="lf"><label>Confirmar senha</label><input id="sn2" type="password" placeholder="••••••"></div>
-    </div>
-    <button class="bl" id="btnl" onclick="step()">Continuar</button>
-  </div>
-  <div id="lgd" style="display:none">
-    <div class="lf"><label>Senha da Gestora</label><input id="gsen" type="password" placeholder="••••••"></div>
-    <button class="bl" onclick="loginG()">Entrar como Gestora</button>
-    <div style="text-align:center;margin-top:12px">
-      <button onclick="esqueciSenhaGestora()" style="background:none;border:none;color:#00695C;text-decoration:underline;font-size:13px;cursor:pointer;padding:4px">Esqueci a senha da gestora</button>
-    </div>
-  </div>
 </div></div>
 </div>
 
@@ -773,7 +752,7 @@ async function obSalvarGestora(){
   if(sen!==sen2){err.textContent='As senhas não coincidem.';err.style.display='block';return}
   // Criar a gestora como funcionária especial
   await pt('funcionarias',{
-    nome,telefone:tel,login:tel,senha_hash:sen,senha_criada:true,
+    nome,telefone:tel,login:tel,
     perfil:'vendedora',meta:0,ativa:true,empresa_id:OB.empresaId,filial_id:null
   });
   // Salvar empresa no localStorage
@@ -1082,56 +1061,10 @@ async function convidarFunc(id,alvo){
 function swL(t,btn){
   document.querySelectorAll('.sb').forEach(b=>b.classList.remove('active'));btn.classList.add('active');
   document.getElementById('led').style.display=t==='e'?'block':'none';
-  document.getElementById('lfd').style.display=t==='f'?'block':'none';
-  document.getElementById('lgd').style.display=t==='g'?'block':'none';
-  rst();
   document.getElementById('le').style.display='none';
   document.getElementById('li').style.display='none';
 }
 
-function rst(){
-  fP=null;
-  if(document.getElementById('tel'))document.getElementById('tel').value='';
-  document.getElementById('sw').style.display='none';
-  document.getElementById('sc').style.display='none';
-  document.getElementById('btnl').textContent='Continuar';
-}
-
-async function step(){
-  authMsgErro('O acesso agora é pelo e-mail. Peça seu convite à gestora.');return;
-  const le=document.getElementById('le'),li=document.getElementById('li');
-  le.style.display='none';li.style.display='none';
-  if(!fP){
-    const tel=(document.getElementById('tel').value||'').trim().replace(/\D/g,'');
-    if(!tel){le.textContent='Digite seu telefone.';le.style.display='block';return}
-    const r=await gt('funcionarias','?telefone=eq.'+tel+'&ativa=eq.true&login=neq.admin'+eid()+'&select=*');
-    if(!r.length){le.textContent='Telefone não encontrado. Fale com a gestora.';le.style.display='block';return}
-    fP=r[0];
-    if(!fP.senha_criada){
-      li.textContent='Primeiro acesso! Crie sua senha abaixo.';li.style.display='block';
-      document.getElementById('sc').style.display='block';
-      document.getElementById('btnl').textContent='Criar senha e entrar';
-    } else {
-      document.getElementById('sw').style.display='block';
-      document.getElementById('btnl').textContent='Entrar';
-    }
-    return;
-  }
-  if(!fP.senha_criada){
-    const n1=document.getElementById('sn1').value,n2=document.getElementById('sn2').value;
-    if(n1.length<4){le.textContent='Senha deve ter mínimo 4 caracteres.';le.style.display='block';return}
-    if(n1!==n2){le.textContent='As senhas não coincidem.';le.style.display='block';return}
-    await pk('funcionarias','?id=eq.'+fP.id,{senha_hash:n1,senha_criada:true,login:fP.telefone});
-    fP.senha_hash=n1;fP.senha_criada=true;
-    S={tipo:fP.perfil,funcId:fP.id,func:fP};verificarTermo();return;
-  }
-  const sen=document.getElementById('sen').value;
-  if(!sen){le.textContent='Digite sua senha.';le.style.display='block';return}
-  if(fP.senha_hash!==sen){le.textContent='Senha incorreta.';le.style.display='block';return}
-  S={tipo:fP.perfil,funcId:fP.id,func:fP};verificarTermo();
-}
-
-// loginG movida para o final do arquivo
 
 // ── PAINEL SUPER ADMIN ──
 function saNav(id){
@@ -1334,8 +1267,6 @@ function sair(){
   S=null;fP=null;azulSair();authSairServidor();
   document.getElementById('app').style.display='none';
   document.getElementById('pg-login').style.display='block';
-  rst();
-  if(document.getElementById('gsen'))document.getElementById('gsen').value='';
   document.getElementById('le').style.display='none';
   document.getElementById('li').style.display='none';
 }
@@ -3291,7 +3222,7 @@ async function gEquipe(){
     if(!nm||!tel){e.textContent='Preencha nome e telefone.';e.style.display='block';return}
     const ex=await gt('funcionarias','?telefone=eq.'+tel+'&select=id'+eid());
     if(ex.length){e.textContent='Telefone já cadastrado.';e.style.display='block';return}
-    await pt('funcionarias',{nome:nm,telefone:tel,login:tel,filial_id:fid,perfil:perf,meta:0,ativa:true,senha_hash:'',senha_criada:false,empresa_id:EMP?EMP.id:null,email:em||null,azul_vendedor_codigo:azv});
+    await pt('funcionarias',{nome:nm,telefone:tel,login:tel,filial_id:fid,perfil:perf,meta:0,ativa:true,empresa_id:EMP?EMP.id:null,email:em||null,azul_vendedor_codigo:azv});
     o.textContent='✅ '+nm+' cadastrada! Abra a funcionária para definir os módulos que ela acessa.';o.style.display='block';
     ['cn','cte','cem','caz'].forEach(id=>{const el=document.getElementById(id);if(el)el.value=''});
     setTimeout(()=>gEquipe(),1800);
@@ -5845,119 +5776,6 @@ function calcComGer(faturamentoFilial, pctMeta, filId){
   return 0;
 }
 
-// ── RECUPERAÇÃO DE SENHA — FUNCIONÁRIA ──
-function esqueciSenha(){
-  const tel=(document.getElementById('tel').value||'').trim().replace(/\D/g,'');
-  abrirModalRec('func', tel);
-}
-
-function esqueciSenhaGestora(){
-  abrirModalRec('gestora', '');
-}
-
-function abrirModalRec(tipo, tel){
-  const m=document.getElementById('modal-rec');
-  m.style.display='flex';
-  const bodyEl=document.getElementById('modal-rec-body');
-  if(tipo==='func'){
-    bodyEl.innerHTML=''
-      +'<h3 style="font-size:17px;font-weight:700;margin-bottom:6px">Recuperar senha</h3>'
-      +'<p style="font-size:13px;color:#666;margin-bottom:16px">A gestora vai gerar um código para você redefinir sua senha.</p>'
-      +'<div class="fi"><label>Seu telefone cadastrado</label>'
-      +'<input id="rec-tel" type="tel" value="'+tel+'" placeholder="35999990001" inputmode="numeric"></div>'
-      +'<div id="rec-err" class="ae aer" style="display:none"></div>'
-      +'<div id="rec-ok" class="ae aok" style="display:none"></div>'
-      +'<button id="btn-solicitar" class="btn bp" style="width:100%;justify-content:center;margin-bottom:10px" onclick="solicitarCodigoFunc()">'
-      +'<i class="ti ti-send"></i> Solicitar código</button>'
-      // Campos que aparecem após solicitar
-      +'<div id="rec-cod-block" style="display:none">'
-      +'<div class="ae" style="background:#FFF8E1;color:#7B5800;border:1px solid #F9A825;font-size:13px;margin-bottom:12px">'
-      +'📋 Peça o código de 6 dígitos para a sua gestora.</div>'
-      +'<div class="fi"><label>Código fornecido pela gestora</label>'
-      +'<input id="rec-cod" type="text" inputmode="numeric" placeholder="000000" maxlength="6" '
-      +'style="font-size:24px;letter-spacing:8px;text-align:center;font-weight:700"></div>'
-      +'</div>'
-      +'<div id="rec-senha-block" style="display:none">'
-      +'<div class="fi"><label>Nova senha (mín. 4 caracteres)</label>'
-      +'<input id="rec-s1" type="password" placeholder="••••••"></div>'
-      +'<div class="fi"><label>Confirmar nova senha</label>'
-      +'<input id="rec-s2" type="password" placeholder="••••••"></div>'
-      +'</div>'
-      +'<button id="btn-salvar-senha" class="btn bp" style="width:100%;justify-content:center;display:none" onclick="salvarNovaSenha()">'
-      +'<i class="ti ti-key"></i> Salvar nova senha</button>'
-      +'<button class="btn" style="width:100%;justify-content:center;margin-top:8px" onclick="fecharModalRec()">Cancelar</button>';
-  } else {
-    bodyEl.innerHTML=''
-      +'<h3 style="font-size:17px;font-weight:700;margin-bottom:6px">Recuperar senha da gestora</h3>'
-      +'<p style="font-size:13px;color:#666;margin-bottom:16px">Digite o telefone cadastrado na conta para redefinir a senha.</p>'
-      +'<div class="ae" style="background:#FFF8E1;color:#7B5800;border:1px solid #F9A825;font-size:13px;margin-bottom:14px">'
-      +'💡 Use o telefone cadastrado nos dados da empresa ou no cadastro do gestor.</div>'
-      +'<div class="fi"><label>Telefone</label>'
-      +'<input id="rec-tel-g" type="tel" inputmode="numeric" placeholder="35999990000"></div>'
-      +'<div class="fi"><label>Nova senha (mín. 4 caracteres)</label>'
-      +'<input id="rec-gs1" type="password" placeholder="••••••"></div>'
-      +'<div class="fi"><label>Confirmar nova senha</label>'
-      +'<input id="rec-gs2" type="password" placeholder="••••••"></div>'
-      +'<div id="rec-err" class="ae aer" style="display:none"></div>'
-      +'<div id="rec-ok" class="ae aok" style="display:none"></div>'
-      +'<div style="display:flex;gap:8px;margin-top:4px">'
-      +'<button class="btn bp" style="flex:1" onclick="salvarNovaSenhaGestora()"><i class="ti ti-key"></i> Salvar senha</button>'
-      +'<button class="btn" onclick="fecharModalRec()">Cancelar</button></div>';
-  }
-}
-
-// Gerar código de 6 dígitos
-function gerarCodigo6(){
-  return String(Math.floor(100000+Math.random()*900000));
-}
-
-async function solicitarCodigoFunc(){
-  const tel=(document.getElementById('rec-tel')?.value||'').replace(/\D/g,'');
-  const err=document.getElementById('rec-err');
-  const ok=document.getElementById('rec-ok');
-  err.style.display='none'; ok.style.display='none';
-  if(!tel){err.textContent='Digite seu telefone.';err.style.display='block';return}
-  const res=await gt('funcionarias','?telefone=eq.'+tel+'&ativa=eq.true&login=neq.admin&select=id,nome');
-  if(!res.length){err.textContent='Telefone não encontrado. Verifique com a gestora.';err.style.display='block';return}
-  const codigo=gerarCodigo6();
-  const expira=Date.now()+(30*60*1000);
-  localStorage.setItem('me_rec_cod_'+tel,JSON.stringify({codigo,expira,funcId:res[0].id,nome:res[0].nome}));
-  ok.textContent='Código gerado para '+res[0].nome+'! Peça o código para a gestora.';
-  ok.style.display='block';
-  const codBlock=document.getElementById('rec-cod-block');
-  const senBlock=document.getElementById('rec-senha-block');
-  const btnSol=document.getElementById('btn-solicitar');
-  const btnSalvar=document.getElementById('btn-salvar-senha');
-  if(codBlock)codBlock.style.display='block';
-  if(senBlock)senBlock.style.display='block';
-  if(btnSol)btnSol.style.display='none';
-  if(btnSalvar)btnSalvar.style.display='flex';
-}
-
-async function salvarNovaSenha(){
-  const tel=(document.getElementById('rec-tel')?.value||'').replace(/\D/g,'');
-  const cod=(document.getElementById('rec-cod')?.value||'').trim();
-  const s1=(document.getElementById('rec-s1')?.value||'');
-  const s2=(document.getElementById('rec-s2')?.value||'');
-  const err=document.getElementById('rec-err');
-  const ok=document.getElementById('rec-ok');
-  err.style.display='none'; ok.style.display='none';
-  if(!cod){err.textContent='Digite o código fornecido pela gestora.';err.style.display='block';return}
-  if(s1.length<4){err.textContent='Senha mínimo 4 caracteres.';err.style.display='block';return}
-  if(s1!==s2){err.textContent='As senhas não coincidem.';err.style.display='block';return}
-  const salvo=JSON.parse(localStorage.getItem('me_rec_cod_'+tel)||'null');
-  if(!salvo){err.textContent='Solicite um novo código primeiro.';err.style.display='block';return}
-  if(Date.now()>salvo.expira){
-    localStorage.removeItem('me_rec_cod_'+tel);
-    err.textContent='Código expirado (30 min). Solicite um novo.';err.style.display='block';return;
-  }
-  if(salvo.codigo!==cod){err.textContent='Código incorreto. Tente novamente.';err.style.display='block';return}
-  await pk('funcionarias','?id=eq.'+salvo.funcId,{senha_hash:s1});
-  localStorage.removeItem('me_rec_cod_'+tel);
-  ok.textContent='✅ Senha de '+salvo.nome+' redefinida com sucesso!';ok.style.display='block';
-  setTimeout(()=>fecharModalRec(),2500);
-}
-
 // Ver códigos pendentes de recuperação (para a gestora mostrar às funcionárias)
 function verCodigosRecuperacao(){
   const codigos=[];
@@ -5978,45 +5796,6 @@ function verCodigosRecuperacao(){
 }
 
 
-
-async function salvarNovaSenhaGestora(){
-  const tel=(document.getElementById('rec-tel-g')?.value||'').replace(/\D/g,'');
-  const s1=(document.getElementById('rec-gs1')?.value||'');
-  const s2=(document.getElementById('rec-gs2')?.value||'');
-  const err=document.getElementById('rec-err');
-  const ok=document.getElementById('rec-ok');
-  err.style.display='none'; ok.style.display='none';
-  if(!tel){err.textContent='Digite seu telefone.';err.style.display='block';return}
-  if(s1.length<4){err.textContent='Senha mínimo 4 caracteres.';err.style.display='block';return}
-  if(s1!==s2){err.textContent='As senhas não coincidem.';err.style.display='block';return}
-
-  // Verificar se é gestora principal (telefone da empresa)
-  const empId=localStorage.getItem('me_empresa_id')||'0';
-  const emp=await gt('empresas','?id=eq.'+empId+'&select=id,nome,telefone').catch(()=>[]);
-  if(emp.length&&emp[0].telefone&&emp[0].telefone.replace(/\D/g,'')===tel){
-    localStorage.setItem('me_senha_gestora_'+empId,s1);
-    ok.textContent='✅ Senha da gestora redefinida! Faça login com a nova senha.';
-    ok.style.display='block';
-    setTimeout(()=>fecharModalRec(),2500);
-    return;
-  }
-
-  // Verificar gestores extras
-  const keyG='me_gestores_'+empId;
-  const gestores=JSON.parse(localStorage.getItem(keyG)||'[]');
-  const idxG=gestores.findIndex(g=>(g.telefone||'').replace(/\D/g,'')===tel);
-  if(idxG>=0){
-    gestores[idxG].senha=s1;
-    localStorage.setItem(keyG,JSON.stringify(gestores));
-    ok.textContent='✅ Senha de '+gestores[idxG].nome+' redefinida!';
-    ok.style.display='block';
-    setTimeout(()=>fecharModalRec(),2500);
-    return;
-  }
-
-  err.textContent='Telefone não encontrado. Verifique com a gestora principal.';
-  err.style.display='block';
-}
 
 function fecharModalRec(){
   document.getElementById('modal-rec').style.display='none';
@@ -6094,55 +5873,6 @@ function verificarTermo(){
 }
 
 // ── LOGIN DA GESTORA ──
-async function loginG(){
-  authMsgErro('O acesso agora é pelo e-mail.');return;
-  const s=(document.getElementById('gsen').value||'');
-  const le=document.getElementById('le');
-  le.style.display='none';
-
-
-  // Verificar senha da gestora (padrão 'admin', personalizada ou gestor extra)
-  const empId=localStorage.getItem('me_empresa_id');
-  const senhaPers=empId?localStorage.getItem('me_senha_gestora_'+empId):null;
-  const senhaCorreta=senhaPers||'admin';
-
-  // Verificar gestores extras
-  const gestorExtra=isGestorExtra?isGestorExtra(s):null;
-  if(gestorExtra){
-    // Login como gestor extra - mesmo acesso da gestora principal
-    if(!EMP){
-      if(!empId){le.textContent='Empresa não configurada.';le.style.display='block';return}
-      const res=await gt('empresas','?id=eq.'+empId+'&ativa=eq.true&select=*');
-      if(!res.length){le.textContent='Empresa não encontrada.';le.style.display='block';return}
-      EMP=res[0];aplicarIdentidade(EMP);
-    }
-    if(EMP) localStorage.setItem('me_empresa_id',String(EMP.id));
-    S={tipo:'gestor'};
-    init();
-    return;
-  }
-
-  if(s!==senhaCorreta){
-    le.textContent='Senha incorreta.';
-    le.style.display='block';
-    return;
-  }
-
-  // Carregar empresa se necessário (fallback para empresa ID 1)
-  if(!EMP){
-    const idParaCarregar=empId||'1';
-    const res=await gt('empresas','?id=eq.'+idParaCarregar+'&ativa=eq.true&select=*');
-    if(!res.length){le.textContent='Empresa não encontrada.';le.style.display='block';return}
-    EMP=res[0];
-    aplicarIdentidade(EMP);
-  }
-
-  // Salvar empresa_id no localStorage para próximas sessões
-  if(EMP) localStorage.setItem('me_empresa_id',String(EMP.id));
-  S={tipo:'gestor'};
-  init();
-}
-
 </script>
 
 <!-- Banner Android -->
