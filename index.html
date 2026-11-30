@@ -884,12 +884,20 @@ window.abrirHolerite=async function(id){
   var w=null;
   try{w=window.open('','_blank');}catch(x){}
   var r=await hol('baixar',{id:id});
-  if(!r.ok||!r.j.url){
+  if(!r.ok||(!r.j.url&&!r.j.pdf_base64)){
     if(w)w.close();
     alert((r.j&&r.j.mensagem)||'Não foi possível abrir o arquivo.');
     return;
   }
-  if(w){w.location.href=r.j.url;}else{window.location.href=r.j.url;}
+  var alvo=r.j.url;
+  if(r.j.pdf_base64){
+    // arquivo vem do Google Drive pelo servidor: abre direto, sem link guardado
+    var bin=atob(r.j.pdf_base64),ab=new Uint8Array(bin.length),k;
+    for(k=0;k<bin.length;k++)ab[k]=bin.charCodeAt(k);
+    alvo=URL.createObjectURL(new Blob([ab],{type:'application/pdf'}));
+    setTimeout(function(){URL.revokeObjectURL(alvo);},120000);
+  }
+  if(w){w.location.href=alvo;}else{window.location.href=alvo;}
 };
 
 // Documentos que pedem ação da funcionária: arquivo ainda não aberto ou assinatura pendente.
@@ -3791,6 +3799,11 @@ async function hlSepararPdf(PDFLib,docOriginal,paginas){
   await hlVerificarSaida(PDFLib,bytes,paginas.length);
   return bytes;
 }
+function hlBase64(bytes){
+  var out='',i;
+  for(i=0;i<bytes.length;i+=8192)out+=String.fromCharCode.apply(null,Array.prototype.slice.call(bytes,i,i+8192));
+  return btoa(out);
+}
 // Confere o CONTEÚDO do arquivo gerado, lendo-o de novo com o pdf.js: cada página do arquivo precisa ter
 // exatamente o mesmo texto da página original que o plano disse (mesmo leitor que escolheu o nome).
 // Se o pdf.js e o pdf-lib discordarem sobre qual é a página N, o texto não bate e o envio é recusado.
@@ -4331,17 +4344,13 @@ window.hlConfirmar=async function(){
     var itens=[];
     for(var i=0;i<grupos.length;i++){
       var g=grupos[i];
-      box.innerHTML='<i class="ti ti-loader ti-spin"></i> Guardando o arquivo '+(i+1)+' de '+grupos.length+'...';
+      box.innerHTML='<i class="ti ti-loader ti-spin"></i> Guardando o arquivo '+(i+1)+' de '+grupos.length+' no seu Google Drive...';
       var bytes=await hlSepararPdf(window.PDFLib,doc,g.paginas);
       var txtSaida=await hlExtrairPaginas(bytes.slice(0).buffer);
       hlConferirSaida(txtSaida,P.textos,g.paginas);
-      var pr=await hol('preparar_arquivo');
-      if(!pr.ok)throw new Error((pr.j&&pr.j.mensagem)||'Não foi possível preparar o envio.');
-      var fd=new FormData();
-      fd.append('cacheControl','3600');
-      fd.append('',new Blob([bytes],{type:'application/pdf'}));
-      var up=await fetch(pr.j.upload_url,{method:'PUT',body:fd});
-      if(!up.ok)throw new Error('Não foi possível guardar o arquivo. Tente de novo.');
+      // o PDF desta pessoa vai para o Google Drive do dono (não fica no Supabase)
+      var pr=await hol('enviar_arquivo',{func_id:g.func_id,mes:P.mes,ano:P.ano,pdf_base64:hlBase64(bytes)});
+      if(!pr.ok)throw new Error((pr.j&&pr.j.mensagem)||'Não foi possível guardar o arquivo no Google Drive.');
       enviados.push(pr.j.path);
       itens.push({func_id:g.func_id,nome_pdf:g.nomePdf,paginas:g.paginas,arquivo_path:pr.j.path});
     }

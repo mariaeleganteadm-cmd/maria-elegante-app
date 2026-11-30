@@ -9,13 +9,14 @@
 //   baixar   -> funcionária: link de 60 s do PDF do PRÓPRIO holerite compartilhado { id }; gestora: de qualquer um da empresa
 //   listar   -> gestor: holerites e últimos lotes da empresa
 //   nomes    -> gestor: nomes do PDF já conhecidos (nome do PDF -> funcionária)
-//   preparar_arquivo -> gestor: reserva o lugar do PDF de UMA funcionária e devolve o endereço de envio
+//   enviar_arquivo -> gestor: guarda o PDF de UMA funcionária no Drive { func_id, mes, ano, pdf_base64 } -> { path }
 //   importar -> gestor: cria o lote e os holerites
 //                { mes, ano, pdf_nome, itens:[{ func_id, nome_pdf, paginas[], arquivo_path }] }  (PDF separado por pessoa)
 //   descartar-> gestor: apaga arquivos enviados que não chegaram a ser usados { paths[] }
 //   marcar   -> gestor: { id, status } ou { todos:true, mes, ano } (pendente -> enviado)
 //
-// O PDF de cada pessoa fica no bucket PRIVADO `holerites-privados` (sem políticas: só a chave de
+// O PDF de cada pessoa fica no Google Drive do dono (lib/drive.js; 'drive:<id>' em arquivo_path), fora do Supabase.
+// Arquivos antigos podem estar no bucket PRIVADO `holerites-privados` (sem políticas: só a chave de
 // serviço acessa). A funcionária nunca recebe o caminho: pede `baixar`, o servidor confere que o
 // holerite é dela e devolve um link que expira em 60 segundos.
 //
@@ -37,6 +38,7 @@ function normNome(s) {
 }
 
 var identidade = require('./lib/identidade');
+var drive = require('./lib/drive');
 
 exports.handler = async function (event) {
   if (event.httpMethod !== 'POST') return resp(405, { codigo: 'METODO_NAO_PERMITIDO', mensagem: 'Use POST.' });
@@ -78,7 +80,18 @@ exports.handler = async function (event) {
     if (/^https?:\/\//.test(rel)) return rel;
     return sbUrl + '/storage/v1' + (rel.charAt(0) === '/' ? rel : '/' + rel);
   }
-  function caminhoValido(p) { return new RegExp('^' + emp + '/[0-9a-f-]{36}\\.pdf$').test(String(p || '')); }
+  // 'drive:<id>' = arquivo no Google Drive do dono (novo). '<empresa>/<uuid>.pdf' = armazenamento privado antigo.
+  function ehDrive(p) { return /^drive:[A-Za-z0-9_-]{10,128}$/.test(String(p || '')); }
+  function caminhoValido(p) { return ehDrive(p) || new RegExp('^' + emp + '/[0-9a-f-]{36}\\.pdf$').test(String(p || '')); }
+  async function apagarArquivo(p) {
+    if (ehDrive(p)) { try { if (await drive.existe(p.slice(6))) await drive.apagar(p.slice(6)); } catch (e) { console.error('holerites: drive apagar', e); } return; }
+    try { await fetch(sbUrl + '/storage/v1/object/' + BUCKET + '/' + p, { method: 'DELETE', headers: H }); } catch (e) {}
+  }
+  async function arquivoExiste(p) {
+    if (ehDrive(p)) { try { return await drive.existe(p.slice(6)); } catch (e) { return false; } }
+    var rin = await fetch(sbUrl + '/storage/v1/object/info/' + BUCKET + '/' + p, { headers: H });
+    return rin.ok;
+  }
   // Tira o caminho do arquivo da resposta: o navegador só fica sabendo SE existe arquivo.
   function semCaminho(l) {
     var o = Object.assign({}, l);
@@ -115,6 +128,12 @@ exports.handler = async function (event) {
         return resp(404, { codigo: 'NAO_ENCONTRADO', mensagem: 'Holerite não encontrado.' });
       }
       if (!hb.arquivo_path) return resp(404, { codigo: 'SEM_ARQUIVO', mensagem: 'O arquivo deste holerite ainda não está disponível.' });
+      if (ehDrive(hb.arquivo_path)) {
+        try {
+          var buf = await drive.baixar(hb.arquivo_path.slice(6));
+          return resp(200, { pdf_base64: buf.toString('base64') });
+        } catch (e) { console.error('holerites: drive baixar', e); return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível abrir o arquivo agora.' }); }
+      }
       var rsb = await fetch(sbUrl + '/storage/v1/object/sign/' + BUCKET + '/' + hb.arquivo_path, { method: 'POST', headers: H, body: JSON.stringify({ expiresIn: 60 }) });
       var jsb = {};
       try { jsb = await rsb.json(); } catch (e) {}
@@ -141,16 +160,23 @@ exports.handler = async function (event) {
       return resp(200, { nomes: rno.j });
     }
 
-    // reserva o lugar do PDF de uma funcionária; o navegador envia o arquivo direto ao armazenamento
-    if (acao === 'preparar_arquivo') {
-      var nP = exigirAdmin(); if (nP) return nP;
+    // guarda o PDF de UMA funcionária no Google Drive do dono (não fica no Supabase)
+    if (acao === 'enviar_arquivo') {
+      var nE = exigirAdmin(); if (nE) return nE;
       if (!emp) return resp(403, { codigo: 'SEM_PERMISSAO', mensagem: 'Usuária sem empresa vinculada.' });
-      var path = emp + '/' + crypto.randomUUID() + '.pdf';
-      var rsu = await fetch(sbUrl + '/storage/v1/object/upload/sign/' + BUCKET + '/' + path, { method: 'POST', headers: H, body: '{}' });
-      var jsu = {};
-      try { jsu = await rsu.json(); } catch (e) {}
-      if (!rsu.ok || !jsu.url) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível preparar o envio do arquivo.' });
-      return resp(200, { path: path, upload_url: urlStorage(jsu.url) });
+      if (!drive.configurado()) return resp(503, { codigo: 'SEM_DRIVE', mensagem: 'O Google Drive ainda não foi configurado no servidor. Nada foi salvo.' });
+      var fidE = inteiro(corpo.func_id, 1, 2147483647), mesE = inteiro(corpo.mes, 1, 12), anoE = inteiro(corpo.ano, 2024, 2100);
+      var b64 = String(corpo.pdf_base64 || '');
+      if (!fidE || !mesE || !anoE || !b64 || b64.length > 4000000 || !/^[A-Za-z0-9+\/=]+$/.test(b64)) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Arquivo inválido.' });
+      var bytesE = Buffer.from(b64, 'base64');
+      if (bytesE.length < 100 || bytesE.slice(0, 5).toString('latin1') !== '%PDF-') return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'O arquivo não é um PDF.' });
+      var rfe = await rest('GET', 'funcionarias?id=eq.' + fidE + eq + '&select=id,nome');
+      if (!rfe.ok || !rfe.j.length) return resp(400, { codigo: 'FUNCIONARIA_INVALIDA', mensagem: 'Funcionária não pertence à empresa.' });
+      var nomeArq = 'Holerite ' + anoE + '-' + (mesE < 10 ? '0' : '') + mesE + ' - ' + (normNome(rfe.j[0].nome) || 'funcionaria') + '.pdf';
+      try {
+        var idDrive = await drive.enviar(nomeArq, bytesE);
+        return resp(200, { path: 'drive:' + idDrive });
+      } catch (e) { console.error('holerites: drive enviar', e); return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível guardar o arquivo no Google Drive.' }); }
     }
 
     // apaga arquivos enviados que não chegaram a virar holerite (importação interrompida)
@@ -162,7 +188,7 @@ exports.handler = async function (event) {
         var emUso = {};
         (rus.ok ? rus.j : []).forEach(function (x) { emUso[x.arquivo_path] = true; });
         for (var di = 0; di < pathsD.length; di++) {
-          if (!emUso[pathsD[di]]) await fetch(sbUrl + '/storage/v1/object/' + BUCKET + '/' + pathsD[di], { method: 'DELETE', headers: H });
+          if (!emUso[pathsD[di]]) await apagarArquivo(pathsD[di]);
         }
       }
       return resp(200, { ok: true });
@@ -193,8 +219,7 @@ exports.handler = async function (event) {
         if (!rfn.ok || rfn.j.length !== idsN.length) return resp(400, { codigo: 'FUNCIONARIA_INVALIDA', mensagem: 'Há funcionárias que não pertencem à empresa.' });
         // cada arquivo precisa ter chegado ao armazenamento
         for (var ij = 0; ij < itens.length; ij++) {
-          var rin = await fetch(sbUrl + '/storage/v1/object/info/' + BUCKET + '/' + itens[ij].arquivo_path, { headers: H });
-          if (!rin.ok) return resp(400, { codigo: 'ARQUIVO_NAO_ENVIADO', mensagem: 'Um dos arquivos não chegou ao servidor. Tente de novo.' });
+          if (!(await arquivoExiste(itens[ij].arquivo_path))) return resp(400, { codigo: 'ARQUIVO_NAO_ENVIADO', mensagem: 'Um dos arquivos não chegou ao servidor. Tente de novo.' });
         }
 
         // um arquivo já ligado a um holerite nunca pode ser ligado a outro (evita mandar o PDF de uma pessoa para outra)
@@ -238,7 +263,7 @@ exports.handler = async function (event) {
         } catch (e) { console.error('holerites: nomes', e); }
         // apaga o PDF antigo que foi substituído
         for (var ia = 0; ia < antigos.length; ia++) {
-          try { await fetch(sbUrl + '/storage/v1/object/' + BUCKET + '/' + antigos[ia], { method: 'DELETE', headers: H }); } catch (e) {}
+          await apagarArquivo(antigos[ia]);
         }
         return resp(200, { ok: true, lote_id: lote2, total: itens.length });
       }
