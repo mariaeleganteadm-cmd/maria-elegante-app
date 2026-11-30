@@ -194,10 +194,10 @@ function como(p, id) { perfil = p; funcId = id; }
   r = await call({ acao: 'importar', mes: 12, ano: 2026, itens: [item(6, [1], P6, 'Maria')] });
   ok('importar: nome com 1 palavra não vai para o mapa', r.statusCode === 200 && db.nomesGravados.length === 0, db.nomesGravados);
 
-  // ── importar formato antigo continua funcionando (app aberto numa versão velha) ──
+  // ── formato antigo (sem arquivo) não é mais aceito ──
   reset();
   r = await call({ acao: 'importar', mes: 8, ano: 2026, pdf_nome: 'v.pdf', func_ids: [6, 8] });
-  ok('formato antigo (func_ids): ainda cria os registros', r.statusCode === 200 && r.j.total === 2);
+  ok('formato antigo (func_ids): recusado e nada criado', r.statusCode === 400 && db.lotes === 0, r);
 
   // ── descartar ──
   reset();

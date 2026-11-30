@@ -12,7 +12,6 @@
 //   preparar_arquivo -> gestor: reserva o lugar do PDF de UMA funcionária e devolve o endereço de envio
 //   importar -> gestor: cria o lote e os holerites
 //                { mes, ano, pdf_nome, itens:[{ func_id, nome_pdf, paginas[], arquivo_path }] }  (PDF separado por pessoa)
-//                ou, formato antigo sem arquivo, { mes, ano, pdf_nome, func_ids[] }
 //   descartar-> gestor: apaga arquivos enviados que não chegaram a ser usados { paths[] }
 //   marcar   -> gestor: { id, status } ou { todos:true, mes, ano } (pendente -> enviado)
 //
@@ -209,8 +208,9 @@ exports.handler = async function (event) {
         var lote2 = rlote2.j[0].id;
 
         var rex2 = await rest('GET', 'holerites?mes=eq.' + mes + '&ano=eq.' + ano + '&func_id=in.(' + idsN.join(',') + ')' + eq + '&select=id,func_id,arquivo_path');
+        if (!rex2.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível conferir os holerites existentes.' });
         var jaTem2 = {};
-        (rex2.ok ? rex2.j : []).forEach(function (e) { jaTem2[e.func_id] = e; });
+        rex2.j.forEach(function (e) { jaTem2[e.func_id] = e; });
         var antigos = [];
         for (var ik = 0; ik < itens.length; ik++) {
           var item = itens[ik], ex = jaTem2[item.func_id];
@@ -243,35 +243,7 @@ exports.handler = async function (event) {
         return resp(200, { ok: true, lote_id: lote2, total: itens.length });
       }
 
-      // ── formato antigo (sem arquivo): só cria os registros ──
-      var ids = (Array.isArray(corpo.func_ids) ? corpo.func_ids : []).map(function (v) { return parseInt(v, 10); }).filter(Boolean);
-      ids = ids.filter(function (v, i) { return ids.indexOf(v) === i; });
-      if (!mes || !ano || !ids.length || ids.length > 500) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Dados do lote inválidos.' });
-      var lista = ids.join(',');
-
-      var rf = await rest('GET', 'funcionarias?id=in.(' + lista + ')' + eq + '&select=id');
-      if (!rf.ok || rf.j.length !== ids.length) return resp(400, { codigo: 'FUNCIONARIA_INVALIDA', mensagem: 'Há funcionárias que não pertencem à empresa.' });
-
-      var rlote = await rest('POST', 'holerite_lotes', { empresa_id: emp, mes: mes, ano: ano, pdf_nome: pdfNome, total_encontrados: ids.length, status: 'pronto' }, true);
-      if (!rlote.ok || !rlote.j.length) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível criar o lote.' });
-      var loteId = rlote.j[0].id;
-
-      var rex = await rest('GET', 'holerites?mes=eq.' + mes + '&ano=eq.' + ano + '&func_id=in.(' + lista + ')' + eq + '&select=id,func_id');
-      var existentes = rex.ok ? rex.j : [];
-      var jaTem = {};
-      existentes.forEach(function (e) { jaTem[e.func_id] = e.id; });
-      if (existentes.length) {
-        var rp = await rest('PATCH', 'holerites?id=in.(' + existentes.map(function (e) { return e.id; }).join(',') + ')' + eq, { lote_id: loteId, status: 'pendente' });
-        if (!rp.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível atualizar os holerites.' });
-      }
-      var novos = ids.filter(function (id) { return !jaTem[id]; }).map(function (id) {
-        return { empresa_id: emp, func_id: id, mes: mes, ano: ano, status: 'pendente', lote_id: loteId };
-      });
-      if (novos.length) {
-        var rn = await rest('POST', 'holerites', novos);
-        if (!rn.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível criar os holerites.' });
-      }
-      return resp(200, { ok: true, lote_id: loteId, total: ids.length });
+      return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Formato de lote não aceito. Envie o PDF pelo app.' });
     }
 
     if (acao === 'marcar') {
@@ -287,7 +259,7 @@ exports.handler = async function (event) {
       var idM = inteiro(corpo.id, 1, 2147483647);
       var st = String(corpo.status || '');
       if (!idM || (st !== 'enviado' && st !== 'assinado')) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Dados inválidos.' });
-      var dados = st === 'enviado' ? { status: 'enviado', enviado_em: agora } : { status: 'assinado', assinado_em: agora };
+      var dados = st === 'enviado' ? { status: 'enviado', enviado_em: agora, assinado_em: null } : { status: 'assinado', assinado_em: agora };
       var rk = await rest('PATCH', 'holerites?id=eq.' + idM + eq, dados, true);
       if (!rk.ok || !rk.j.length) return resp(404, { codigo: 'NAO_ENCONTRADO', mensagem: 'Holerite não encontrado.' });
       return resp(200, { ok: true });

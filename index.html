@@ -3521,7 +3521,7 @@ function hlSugerir(nomePdf,funcs){
 }
 
 // Para cada página do PDF: quem é (nome no PDF) e para qual funcionária vai.
-// origem: 'mapa' = nome já confirmado antes | 'sugestao' = precisa de confirmação | '' = sem destino
+// origem: 'mapa' = nome já confirmado antes | 'sugestao' = nome parecido. As duas exigem clique de confirmação | '' = sem destino
 // problema: 'sem_nome' (não achei o nome) | 'varios_nomes' (página com mais de uma pessoa: nunca é enviada)
 // homonimo: outra página tem o MESMO nome com OUTRO código de funcionário: nada é preenchido sozinho
 function hlMontarPlano(paginasTexto,funcs,mapa){
@@ -3559,17 +3559,20 @@ function hlMontarPlano(paginasTexto,funcs,mapa){
     return item;
   });
   // homônimas: o mesmo nome aparece com códigos diferentes em páginas diferentes
-  var cods={};
+  var cods={},semCod={};
   plano.forEach(function(it){
-    if(it.nomePdf&&it.codigo){if(!cods[it.nomePdf])cods[it.nomePdf]={};cods[it.nomePdf][it.codigo]=true;}
+    if(!it.nomePdf)return;
+    if(it.codigo){if(!cods[it.nomePdf])cods[it.nomePdf]={};cods[it.nomePdf][it.codigo]=true;}
+    else semCod[it.nomePdf]=true;
   });
   plano.forEach(function(it){
-    if(it.nomePdf&&cods[it.nomePdf]&&Object.keys(cods[it.nomePdf]).length>1){
+    // mesmo nome com 2 códigos, ou com código numa página e sem código em outra: pode ser homônima
+    if(it.nomePdf&&cods[it.nomePdf]&&(Object.keys(cods[it.nomePdf]).length>1||semCod[it.nomePdf])){
       it.homonimo=true;
       it.func_id=null;
       it.origem='';
       it.confirmado=false;
-      it.motivo='há outra página com o mesmo nome e outro código de funcionário: pode ser homônima';
+      it.motivo='há outra página com o mesmo nome e outro código de funcionário (ou sem código lido): pode ser homônima';
     }
   });
   return plano;
@@ -3588,7 +3591,7 @@ function hlValidarPlano(plano,funcs,ctx){
       erros.push('Página '+it.pagina+': escolha a funcionária ou marque "Não enviar esta página".');
       return;
     }
-    if(it.origem==='sugestao'&&!it.confirmado){
+    if((it.origem==='sugestao'||it.origem==='mapa')&&!it.confirmado){
       erros.push('Página '+it.pagina+': confirme que a sugestão está certa (ou escolha outra funcionária).');
       return;
     }
@@ -3615,6 +3618,9 @@ function hlValidarPlano(plano,funcs,ctx){
       erros.push('Páginas com códigos de funcionário diferentes ('+cs.join(' e ')+') estão indo para a mesma funcionária ('+nomeDe(fid)+'): podem ser homônimas. Confira.');
     }
   });
+  if(ctx&&!ctx.competencia&&!ctx.aceitoSemMes){
+    erros.push('Não consegui ler o mês no PDF. Confirme que ele é mesmo de '+ctx.mes+'/'+ctx.ano+'.');
+  }
   if(ctx&&ctx.competencia&&(ctx.competencia.mes!==ctx.mes||ctx.competencia.ano!==ctx.ano)){
     erros.push('O PDF é de '+ctx.competencia.mes+'/'+ctx.competencia.ano+', mas o mês escolhido é '+ctx.mes+'/'+ctx.ano+'.');
   }
@@ -3679,6 +3685,17 @@ async function hlSepararPdf(PDFLib,docOriginal,paginas){
   var bytes=await dst.save();
   await hlVerificarSaida(PDFLib,bytes,paginas.length);
   return bytes;
+}
+// Confere o CONTEÚDO do arquivo gerado, lendo-o de novo com o pdf.js: cada página do arquivo precisa ter
+// exatamente o mesmo texto da página original que o plano disse (mesmo leitor que escolheu o nome).
+// Se o pdf.js e o pdf-lib discordarem sobre qual é a página N, o texto não bate e o envio é recusado.
+function hlConferirSaida(textosSaida,textosOrig,paginas){
+  var n=function(t){return String(t||'').replace(/\s+/g,' ').trim();};
+  if(textosSaida.length!==paginas.length)throw new Error('O arquivo separado não tem o número de páginas esperado. Nada foi salvo.');
+  for(var i=0;i<paginas.length;i++){
+    var esperado=n(textosOrig[paginas[i]-1]);
+    if(!esperado||n(textosSaida[i])!==esperado)throw new Error('O conteúdo de um arquivo separado não confere com a página original (pág. '+paginas[i]+'). Nada foi salvo.');
+  }
 }
 // HOLERITES-BLOCO-FIM
 
@@ -3978,7 +3995,7 @@ async function gDocs(){
         var badge=hl.status==='assinado'?'Assinado (Gov.br)':hl.status==='enviado'?'Compartilhado':'Pendente';
         h+='<div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--bd)">'
           +'<div style="font-size:20px">'+icone+'</div>'
-          +'<div style="flex:1"><div style="font-weight:600;font-size:14px">'+func.nome+'</div>'
+          +'<div style="flex:1"><div style="font-weight:600;font-size:14px">'+hlEsc(func.nome)+'</div>'
           +'<div style="font-size:11px;color:'+cor+';margin-top:2px">'+badge+'</div>'
           +(hl.assinado_em?'<div style="font-size:10px;color:var(--t3)">Assinado em: '+new Date(hl.assinado_em).toLocaleDateString('pt-BR')+'</div>':'')
           +(hl.tem_arquivo?'<div style="font-size:10px;color:var(--t3)">PDF só dela'+(hl.paginas&&hl.paginas.length?' (pág. '+hl.paginas.join(', ')+' do arquivo enviado)':'')+'</div>':'<div style="font-size:10px;color:#B26A00">Sem arquivo guardado</div>')
@@ -4039,7 +4056,7 @@ window.processarHoleritePdf=async function(input){
     var rl=await hol('listar');
     var existentes=(rl.ok&&rl.j&&rl.j.holerites)||[];
 
-    window._hlPlano={plano:hlMontarPlano(paginas,funcs,mapa),funcs:funcs,buf:buf,file:file.name,mes:mes,ano:ano,salvando:false,existentes:existentes,competencia:hlCompetencia(paginas)};
+    window._hlPlano={plano:hlMontarPlano(paginas,funcs,mapa),funcs:funcs,buf:buf,file:file.name,mes:mes,ano:ano,salvando:false,existentes:existentes,competencia:hlCompetencia(paginas),textos:paginas,aceitoSemMes:false};
     window.hlMostrarConferencia();
 
   }catch(e){
@@ -4056,7 +4073,7 @@ window.hlMostrarConferencia=function(){
   if(!box)return;
   box.style.display='block';
   box.style.textAlign='left';
-  var ctx={mes:P.mes,ano:P.ano,competencia:P.competencia};
+  var ctx={mes:P.mes,ano:P.ano,competencia:P.competencia,aceitoSemMes:P.aceitoSemMes};
   var erros=hlValidarPlano(P.plano,P.funcs,ctx);
   var nomeDe=function(id){var f=P.funcs.filter(function(x){return x.id===id;})[0];return f?f.nome:'';};
   var rotuloStatus={pendente:'pendente',enviado:'compartilhado',assinado:'assinado'};
@@ -4070,13 +4087,23 @@ window.hlMostrarConferencia=function(){
       +'<br><button class="btn" style="margin-top:6px;font-size:12px;padding:6px 10px" onclick="hlUsarCompetencia()">Usar '+MESES[P.competencia.mes-1]+'/'+P.competencia.ano+'</button></div>';
   }
 
+  if(!P.competencia){
+    h+='<div style="background:#FFF4E0;border-radius:8px;padding:10px;margin-bottom:8px;font-size:12px;color:#B26A00">'
+      +'Não consegui ler o mês dentro do PDF (ou há mais de um). O mês escolhido é <b>'+MESES[P.mes-1]+'/'+P.ano+'</b>.'
+      +(P.aceitoSemMes?' <b>Você confirmou.</b>':'<br><button class="btn" style="margin-top:6px;font-size:12px;padding:6px 10px" onclick="hlAceitarMes()">Confirmo que o PDF é de '+MESES[P.mes-1]+'/'+P.ano+'</button>')
+      +'</div>';
+  }
+
   P.plano.forEach(function(it,i){
     var cor='var(--t2)',st='',botao='';
     if(it.problema==='varios_nomes'){cor='#E24B4A';st='Esta página tem mais de um nome ('+hlEsc(it.nomesPdf.join(', '))+') ou códigos diferentes. Não será enviada. Separe o PDF e tente de novo.';}
     else if(it.ignorar){cor='var(--t2)';st='Esta página não será enviada.';}
     else if(it.origem==='manual'){cor='var(--td)';st='Escolhida por você.';}
-    else if(it.origem==='mapa'){cor='var(--gd)';st='Nome reconhecido de envios anteriores.';}
-    else if(it.origem==='sugestao'&&it.confirmado){cor='var(--gd)';st='Confirmada por você.';}
+    else if((it.origem==='sugestao'||it.origem==='mapa')&&it.confirmado){cor='var(--gd)';st='Confirmada por você.';}
+    else if(it.origem==='mapa'){
+      cor='#B26A00';st='Nome reconhecido de envios anteriores. Confira se é a mesma pessoa.';
+      botao='<button class="btn bp" style="margin-top:6px;font-size:12px;padding:7px 12px" onclick="hlConfirmarPagina('+i+')"><i class="ti ti-check"></i> Confirmar: '+hlEsc(nomeDe(it.func_id))+'</button>';
+    }
     else if(it.origem==='sugestao'){
       cor='#B26A00';st='Sugestão ('+hlEsc(it.motivo)+'). Confira se é a pessoa certa.';
       botao='<button class="btn bp" style="margin-top:6px;font-size:12px;padding:7px 12px" onclick="hlConfirmarPagina('+i+')"><i class="ti ti-check"></i> Confirmar: '+hlEsc(nomeDe(it.func_id))+'</button>';
@@ -4132,6 +4159,13 @@ window.hlConfirmarPagina=function(i){
   window.hlMostrarConferencia();
 };
 
+window.hlAceitarMes=function(){
+  var P=window._hlPlano;
+  if(!P)return;
+  P.aceitoSemMes=true;
+  window.hlMostrarConferencia();
+};
+
 window.hlUsarCompetencia=function(){
   var P=window._hlPlano;
   if(!P||!P.competencia)return;
@@ -4163,7 +4197,7 @@ window.hlCancelar=function(){
 window.hlConfirmar=async function(){
   var P=window._hlPlano;
   if(!P||P.salvando)return;
-  var ctx={mes:P.mes,ano:P.ano,competencia:P.competencia};
+  var ctx={mes:P.mes,ano:P.ano,competencia:P.competencia,aceitoSemMes:P.aceitoSemMes};
   if(hlValidarPlano(P.plano,P.funcs,ctx).length){window.hlMostrarConferencia();return;}
   var grupos=hlAgrupar(P.plano);
   var nomeDe=function(id){var f=P.funcs.filter(function(x){return x.id===id;})[0];return f?f.nome:String(id);};
@@ -4188,11 +4222,14 @@ window.hlConfirmar=async function(){
     box.innerHTML='<i class="ti ti-loader ti-spin"></i> Separando as páginas por pessoa...';
     await carregarPdfLib();
     var doc=await window.PDFLib.PDFDocument.load(P.buf);
+    if(doc.getPageCount()!==P.textos.length)throw new Error('O PDF tem páginas que os dois leitores contam de forma diferente. Nada foi salvo.');
     var itens=[];
     for(var i=0;i<grupos.length;i++){
       var g=grupos[i];
       box.innerHTML='<i class="ti ti-loader ti-spin"></i> Guardando o arquivo '+(i+1)+' de '+grupos.length+'...';
       var bytes=await hlSepararPdf(window.PDFLib,doc,g.paginas);
+      var txtSaida=await hlExtrairPaginas(bytes.slice(0).buffer);
+      hlConferirSaida(txtSaida,P.textos,g.paginas);
       var pr=await hol('preparar_arquivo');
       if(!pr.ok)throw new Error((pr.j&&pr.j.mensagem)||'Não foi possível preparar o envio.');
       var fd=new FormData();
