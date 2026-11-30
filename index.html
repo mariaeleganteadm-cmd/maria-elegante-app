@@ -1398,12 +1398,31 @@ async function azulVendasPeriodo(filialAzul,iniISO,fimISO,opt){
       var p={dataInicial:j[0],dataFinal:j[1]};
       if(filialAzul)p.filial=filialAzul;
       if(opt&&opt.escopo)p.escopo=opt.escopo;
+      if(opt&&opt.rateio)p.rateio=opt.rateio;
       return azulGet('vendas',p,opt);
     };
   });
   var rs=await azulLote(tarefas,3);
   rs.forEach(function(r){(r.vendas||[]).forEach(function(v){acc.push(v);});});
   return acc;
+}
+
+// Rateio: vendas de um código sem dona (ex.: "TC") divididas em partes iguais entre as funcionárias
+// definidas em filiais.azul_rateio, ex.: {"27":[10,11]}
+function ratearVendas(vendas,cfg){
+  if(!cfg||typeof cfg!=='object')return vendas;
+  var out=[];
+  vendas.forEach(function(v){
+    var l=cfg[String(v.vendedor_codigo)];
+    if(!Array.isArray(l)||!l.length){out.push(v);return;}
+    l.forEach(function(fid){
+      var c=Object.assign({},v);
+      c.total_real_venda=(Number(v.total_real_venda)||0)/l.length;
+      c._func=fid;
+      out.push(c);
+    });
+  });
+  return out;
 }
 
 // Vendas do mês no formato antigo da tabela "vendas" (func_id, valor, data_venda dd/mm/aaaa)
@@ -1417,20 +1436,24 @@ async function azulVendasComoLinhas(mes,ano){
   funcs.forEach(function(f){if(f.azul_vendedor_codigo)mapa[f.azul_vendedor_codigo]=f.id;});
   var vendas=[];
   if(S&&S.tipo==='gestor'){
-    var fils=await gt('filiais','?select=id,nome,azul_filial'+eid());
+    var fils=await gt('filiais','?select=id,nome,azul_filial,azul_rateio'+eid());
     var tarefas=fils.filter(function(f){return f.azul_filial;}).map(function(f){
-      return function(){return azulVendasPeriodo(f.azul_filial,iniISO,fimISO);};
+      return function(){return azulVendasPeriodo(f.azul_filial,iniISO,fimISO).then(function(r){return ratearVendas(r,f.azul_rateio);});};
     });
     var rs=await azulLote(tarefas,2);
     rs.forEach(function(r){vendas=vendas.concat(r);});
+  } else if(S&&S.tipo==='gerente'&&S.func&&S.func.filial_id){
+    var fg=await gt('filiais','?id=eq.'+S.func.filial_id+'&select=azul_rateio');
+    vendas=ratearVendas(await azulVendasPeriodo(null,iniISO,fimISO),fg.length?fg[0].azul_rateio:null);
   } else {
-    vendas=await azulVendasPeriodo(null,iniISO,fimISO);
+    // vendedora: o servidor já devolve a parte dela das vendas rateadas
+    vendas=await azulVendasPeriodo(null,iniISO,fimISO,{rateio:'1'});
   }
   var rows=[],nm={total:0,qtd:0,por:{}};
   vendas.forEach(function(v){
     if(v.situacao_codigo!==1)return;
     var val=Number(v.total_real_venda)||0;
-    var fid=mapa[v.vendedor_codigo];
+    var fid=v._func||mapa[v.vendedor_codigo];
     if(!fid){
       nm.total+=val;nm.qtd++;
       var k=(v.vendedor_nome||'Sem nome')+' (cód. '+v.vendedor_codigo+')';
