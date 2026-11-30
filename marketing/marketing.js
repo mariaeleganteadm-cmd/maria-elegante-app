@@ -77,7 +77,7 @@
     var tabs = '<div class="mk-tabs">' + ABAS.map(function (a) {
       return '<button class="mk-tab' + (a[0] === M.view ? ' on' : '') + '" onclick="mktIr(\'' + a[0] + '\')">' + a[1] + '</button>';
     }).join('') + '</div>';
-    ct().innerHTML = '<div class="h1" style="margin:14px 0 10px;font-size:22px;font-weight:800">Marketing</div>' + tabs + corpo;
+    ct().innerHTML = (window.btnVoltar ? window.btnVoltar() : '') + '<div class="h1" style="margin:4px 0 10px;font-size:22px;font-weight:800">Marketing</div>' + tabs + corpo;
   }
   function vazio(icone, txt) { return '<div class="mk-vazio"><i class="ti ' + icone + '"></i>' + esc(txt) + '</div>'; }
 
