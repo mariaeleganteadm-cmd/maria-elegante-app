@@ -3674,15 +3674,18 @@ function hlTextoDaPagina(PDFLib,ctx,node){
 }
 function hlUsados(txt){
   var usados={},re=/\/([^\s\/\[\]()<>{}%]+)\s+(?:[-+.0-9]+\s+)?(?:Do|Tf|gs|cs|CS|scn|SCN|sh|BDC|DP)(?![A-Za-z0-9*])/g,m;
-  while((m=re.exec(txt))!==null){usados[m[1].replace(/#([0-9A-Fa-f]{2})/g,function(x,h){return String.fromCharCode(parseInt(h,16));})]=true;}
-  return {nomes:usados,inline:/(^|\s)BI(\s|$)/.test(txt)};
+  var naoAscii=false;
+  while((m=re.exec(txt))!==null){usados[m[1].replace(/#([0-9A-Fa-f]{2})/g,function(x,h){var c=parseInt(h,16);if(c>127)naoAscii=true;return String.fromCharCode(c);})]=true;if(/[^\x00-\x7F]/.test(m[1]))naoAscii=true;}
+  return {nomes:usados,inline:/(^|\s)BI(\s|$)/.test(txt),naoAscii:naoAscii};
 }
 function hlRecursos(PDFLib,ctx,res,txt,prof,podar){
   var N=PDFLib.PDFName.of,u=hlUsados(txt),novo=ctx.obj({});
   if(prof>4)throw new Error('recursos muito profundos');
+  if(u.naoAscii)throw new Error('nome de recurso incomum');
   res.keys().forEach(function(k){
     var kn=k.decodeText();
-    if(HL_CATS.indexOf(kn)<0){novo.set(k,res.get(k));return;}
+    if(kn==='ProcSet'){novo.set(k,res.get(k));return;}
+    if(HL_CATS.indexOf(kn)<0){if(!podar)throw new Error('chave estranha em Resources');return;}
     var sub=ctx.lookupMaybe(res.get(k),PDFLib.PDFDict);
     if(!sub)return;
     var ns=ctx.obj({}),qtd=0;
@@ -3693,11 +3696,17 @@ function hlRecursos(PDFLib,ctx,res,txt,prof,podar){
         if(!podar)throw new Error('recurso não usado na página: '+kn+'/'+n2);
         return;
       }
+      var alvo=(kn==='Font'||kn==='ExtGState')?ctx.lookupMaybe(sub.get(k2),PDFLib.PDFDict):null;
+      var dalvo=alvo;
+      if(kn==='Pattern')throw new Error('padrão (Pattern) não suportado');
+      if(kn==='Font'&&dalvo&&dalvo.get(N('Subtype'))&&dalvo.get(N('Subtype')).toString()==='/Type3')throw new Error('fonte Type3 não suportada');
+      if(kn==='ExtGState'&&dalvo&&dalvo.get(N('SMask'))&&dalvo.get(N('SMask')).toString()!=='/None')throw new Error('máscara (SMask) não suportada');
       ns.set(k2,sub.get(k2));qtd++;
       if(kn==='XObject'){
         var xo=ctx.lookupMaybe(sub.get(k2),PDFLib.PDFStream);
         if(xo&&xo.dict.get(N('Subtype'))&&xo.dict.get(N('Subtype')).toString()==='/Form'){
           var fr=ctx.lookupMaybe(xo.dict.get(N('Resources')),PDFLib.PDFDict);
+          if(!fr)throw new Error('bloco sem recursos próprios');
           if(fr){
             var nr=hlRecursos(PDFLib,ctx,fr,hlStreamTexto(PDFLib,xo),prof+1,podar);
             if(podar)xo.dict.set(N('Resources'),nr);
@@ -3709,7 +3718,23 @@ function hlRecursos(PDFLib,ctx,res,txt,prof,podar){
   });
   return novo;
 }
+function hlSoNumeros(PDFLib,ctx,v){
+  var x=ctx.lookup(v);
+  if(x instanceof PDFLib.PDFNumber)return true;
+  if(x instanceof PDFLib.PDFArray){
+    for(var i=0;i<x.size();i++){if(!(ctx.lookup(x.get(i)) instanceof PDFLib.PDFNumber))return false;}
+    return true;
+  }
+  return false;
+}
+function hlConferirCaixas(PDFLib,ctx,node){
+  ['MediaBox','CropBox','TrimBox','BleedBox','ArtBox','Rotate','UserUnit'].forEach(function(k){
+    var v=node.get(PDFLib.PDFName.of(k));
+    if(v&&!hlSoNumeros(PDFLib,ctx,v))throw new Error('valor estranho em '+k);
+  });
+}
 function hlPodarPagina(PDFLib,doc,node){
+  hlConferirCaixas(PDFLib,doc.context,node);
   var res=node.Resources();
   if(!res)return;
   var novo=hlRecursos(PDFLib,doc.context,res,hlTextoDaPagina(PDFLib,doc.context,node),0,true);
@@ -3738,6 +3763,7 @@ async function hlVerificarSaida(PDFLib,bytes,esperadas){
     try{
       d.getPages().forEach(function(pg){
         var res=pg.node.Resources();
+        hlConferirCaixas(PDFLib,d.context,pg.node);
         if(res)hlRecursos(PDFLib,d.context,res,hlTextoDaPagina(PDFLib,d.context,pg.node),0,false);
       });
     }catch(e){suspeito=true;}
