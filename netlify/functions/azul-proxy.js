@@ -53,12 +53,44 @@ async function claimsDoSupabase(token) {
     role: id.perfil,
     fil: f.filiais && f.filiais.azul_filial,
     vend: f.azul_vendedor_codigo,
+    funcId: id.funcId,
     fin: id.perfil === 'gestor' ? mods.indexOf('financeiro') >= 0 : false,
     est: mods.indexOf('estoque') >= 0
   };
   cacheSb = {};
   cacheSb[token] = { t: Date.now(), v: v };
   return v;
+}
+
+// Busca as vendas dos codigos rateados para esta vendedora, ja na parte dela.
+async function rateioDaVendedora(claims, qsBase, apiKey) {
+  var svc = process.env.SUPABASE_SERVICE_KEY;
+  var base = process.env.SUPABASE_URL || 'https://wkiwpszvhprjkilppdbr.supabase.co';
+  var rf = await fetch(base + '/rest/v1/filiais?azul_filial=eq.' + encodeURIComponent(claims.fil) + '&select=azul_rateio', {
+    headers: { apikey: svc, Authorization: 'Bearer ' + svc }
+  });
+  var rows = rf.ok ? await rf.json() : [];
+  var cfg = (rows[0] && rows[0].azul_rateio) || {};
+  var out = [];
+  var codigos = Object.keys(cfg);
+  for (var i = 0; i < codigos.length; i++) {
+    var lista = cfg[codigos[i]];
+    if (!Array.isArray(lista) || lista.indexOf(claims.funcId) < 0) continue;
+    var q = new URLSearchParams(qsBase.toString());
+    q.set('vendedor', codigos[i]);
+    var r2 = await fetch(BASE_URL + '/api/v1/vendas?' + q.toString(), {
+      method: 'GET', headers: { 'X-API-Key': apiKey, 'Accept': 'application/json' }
+    });
+    if (!r2.ok) continue;
+    var j2 = await r2.json();
+    (j2.vendas || []).forEach(function (v) {
+      v.total_real_venda = (Number(v.total_real_venda) || 0) / lista.length;
+      v.vendedor_codigo = claims.vend;
+      v.rateio_de = Number(codigos[i]);
+      out.push(v);
+    });
+  }
+  return out;
 }
 
 exports.handler = async function (event) {
@@ -111,7 +143,7 @@ exports.handler = async function (event) {
   // 3) Monta a consulta: parametros do cliente + escopo forcado (o forcado sempre vence)
   var qs = new URLSearchParams();
   Object.keys(params).forEach(function (k) {
-    if (k !== 'path' && k !== 'escopo' && !(k in forcados)) qs.append(k, params[k]);
+    if (k !== 'path' && k !== 'escopo' && k !== 'rateio' && !(k in forcados)) qs.append(k, params[k]);
   });
   Object.keys(forcados).forEach(function (k) { qs.append(k, forcados[k]); });
 
@@ -137,6 +169,19 @@ exports.handler = async function (event) {
     }
 
     var texto = await r.text();
+
+    // Rateio: vendas feitas por um codigo sem dona (ex.: "TC") dividido em partes iguais entre as
+    // funcionarias definidas em filiais.azul_rateio. A vendedora recebe so a parte dela.
+    if (r.ok && claims.role === 'vendedora' && params.rateio === '1' && path === 'vendas' && claims.funcId) {
+      try {
+        var extras = await rateioDaVendedora(claims, qs, apiKey);
+        if (extras.length) {
+          var j = JSON.parse(texto);
+          j.vendas = (j.vendas || []).concat(extras);
+          texto = JSON.stringify(j);
+        }
+      } catch (e) { /* sem rateio: devolve so as vendas dela */ }
+    }
     return { statusCode: r.status, headers: headers, body: texto };
   } catch (e) {
     return auth.resposta(502, { erro: true, codigo: 'FALHA_AO_CHAMAR_AZUL', mensagem: 'Nao foi possivel falar com a Azul API.' });
