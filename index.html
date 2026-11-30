@@ -3646,6 +3646,76 @@ function hlExistente(existentes,func_id,mes,ano){
   return (existentes||[]).filter(function(h){return h.func_id===func_id&&h.mes===mes&&h.ano===ano;})[0]||null;
 }
 
+// ── Recursos da página: o /Resources pode ser COMPARTILHADO e listar o conteúdo de todas as páginas ──
+// (fontes, imagens, "forms"). copyPages levaria tudo junto, invisível mas extraível. Por isso cada página
+// fica só com os recursos que o PRÓPRIO conteúdo usa (e o mesmo vale para os forms que ela usa).
+// Chaves que uma página de holerite pode ter. Qualquer outra (links, /Foo, miniatura...) é removida antes de copiar
+// e, se ainda existir no arquivo pronto, o envio é recusado.
+var HL_CHAVES_PAGINA=['Type','Parent','MediaBox','CropBox','Rotate','Resources','Contents','UserUnit','TrimBox','BleedBox','ArtBox'];
+var HL_CATS=['XObject','Font','ExtGState','ColorSpace','Pattern','Shading','Properties'];
+function hlStreamTexto(PDFLib,st){
+  var bytes;
+  if(PDFLib.PDFRawStream&&st instanceof PDFLib.PDFRawStream)bytes=PDFLib.decodePDFRawStream(st).decode();
+  else if(st&&typeof st.getContents==='function')bytes=st.getContents();
+  else throw new Error('conteúdo ilegível');
+  var out='',i;
+  for(i=0;i<bytes.length;i+=8192)out+=String.fromCharCode.apply(null,Array.prototype.slice.call(bytes,i,i+8192));
+  return out;
+}
+function hlTextoDaPagina(PDFLib,ctx,node){
+  var c=ctx.lookupMaybe(node.get(PDFLib.PDFName.of('Contents')),PDFLib.PDFStream,PDFLib.PDFArray);
+  if(!c)return '';
+  if(c instanceof PDFLib.PDFArray){
+    var t='';
+    for(var i=0;i<c.size();i++)t+=hlStreamTexto(PDFLib,ctx.lookup(c.get(i)))+'\n';
+    return t;
+  }
+  return hlStreamTexto(PDFLib,c);
+}
+function hlUsados(txt){
+  var usados={},re=/\/([^\s\/\[\]()<>{}%]+)\s+(?:[-+.0-9]+\s+)?(?:Do|Tf|gs|cs|CS|scn|SCN|sh|BDC|DP)(?![A-Za-z0-9*])/g,m;
+  while((m=re.exec(txt))!==null){usados[m[1].replace(/#([0-9A-Fa-f]{2})/g,function(x,h){return String.fromCharCode(parseInt(h,16));})]=true;}
+  return {nomes:usados,inline:/(^|\s)BI(\s|$)/.test(txt)};
+}
+function hlRecursos(PDFLib,ctx,res,txt,prof,podar){
+  var N=PDFLib.PDFName.of,u=hlUsados(txt),novo=ctx.obj({});
+  if(prof>4)throw new Error('recursos muito profundos');
+  res.keys().forEach(function(k){
+    var kn=k.decodeText();
+    if(HL_CATS.indexOf(kn)<0){novo.set(k,res.get(k));return;}
+    var sub=ctx.lookupMaybe(res.get(k),PDFLib.PDFDict);
+    if(!sub)return;
+    var ns=ctx.obj({}),qtd=0;
+    sub.keys().forEach(function(k2){
+      var n2=k2.decodeText();
+      var usado=u.nomes[n2]||(kn==='ColorSpace'&&u.inline);
+      if(!usado){
+        if(!podar)throw new Error('recurso não usado na página: '+kn+'/'+n2);
+        return;
+      }
+      ns.set(k2,sub.get(k2));qtd++;
+      if(kn==='XObject'){
+        var xo=ctx.lookupMaybe(sub.get(k2),PDFLib.PDFStream);
+        if(xo&&xo.dict.get(N('Subtype'))&&xo.dict.get(N('Subtype')).toString()==='/Form'){
+          var fr=ctx.lookupMaybe(xo.dict.get(N('Resources')),PDFLib.PDFDict);
+          if(fr){
+            var nr=hlRecursos(PDFLib,ctx,fr,hlStreamTexto(PDFLib,xo),prof+1,podar);
+            if(podar)xo.dict.set(N('Resources'),nr);
+          }
+        }
+      }
+    });
+    if(qtd)novo.set(k,ns);
+  });
+  return novo;
+}
+function hlPodarPagina(PDFLib,doc,node){
+  var res=node.Resources();
+  if(!res)return;
+  var novo=hlRecursos(PDFLib,doc.context,res,hlTextoDaPagina(PDFLib,doc.context,node),0,true);
+  node.set(PDFLib.PDFName.of('Resources'),novo);
+}
+
 // Confere o PDF JÁ GERADO: precisa ter exatamente as páginas pedidas, sem anotações, formulário,
 // índice nem destinos nomeados (tudo isso pode apontar para páginas de OUTRAS pessoas). Se algo sobrar, recusa.
 async function hlVerificarSaida(PDFLib,bytes,esperadas){
@@ -3657,13 +3727,21 @@ async function hlVerificarSaida(PDFLib,bytes,esperadas){
       var t=o.get(N('Type'));
       if(t&&t.toString()==='/Page'){
         tipoPagina++;
-        if(o.has(N('Annots'))||o.has(N('B'))||o.has(N('Thumb')))suspeito=true;
+        o.keys().forEach(function(k){if(HL_CHAVES_PAGINA.indexOf(k.decodeText())<0)suspeito=true;});
       }
     }
   });
   ['AcroForm','Names','Dests','Outlines','OpenAction','StructTreeRoot','Threads'].forEach(function(k){
     if(d.catalog.has(N(k)))suspeito=true;
   });
+  if(!suspeito){
+    try{
+      d.getPages().forEach(function(pg){
+        var res=pg.node.Resources();
+        if(res)hlRecursos(PDFLib,d.context,res,hlTextoDaPagina(PDFLib,d.context,pg.node),0,false);
+      });
+    }catch(e){suspeito=true;}
+  }
   if(d.getPageCount()!==esperadas||tipoPagina!==esperadas||suspeito){
     throw new Error('Não foi possível separar as páginas com segurança (o PDF tem links ou campos que apontam para outras páginas). Nada foi salvo.');
   }
@@ -3677,7 +3755,8 @@ async function hlSepararPdf(PDFLib,docOriginal,paginas){
   var N=PDFLib.PDFName.of;
   paginas.forEach(function(p){
     var node=docOriginal.getPage(p-1).node;
-    ['Annots','B','Thumb','AA','PieceInfo','Metadata','StructParents'].forEach(function(k){node.delete(N(k));});
+    node.keys().forEach(function(k){if(HL_CHAVES_PAGINA.indexOf(k.decodeText())<0)node.delete(k);});
+    hlPodarPagina(PDFLib,docOriginal,node);
   });
   var dst=await PDFLib.PDFDocument.create();
   var copias=await dst.copyPages(docOriginal,paginas.map(function(p){return p-1;}));
