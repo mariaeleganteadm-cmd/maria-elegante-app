@@ -46,6 +46,14 @@
 .mk-chips input{margin-right:6px}
 
 .mk-h{font-size:15px;font-weight:700;color:var(--tdd);margin-bottom:6px}
+.mk-chat{display:flex;flex-direction:column;gap:8px;margin:12px 0}
+.mk-msg{max-width:92%;padding:10px 12px;border-radius:14px;font-size:14px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.mk-msg.u{align-self:flex-end;background:var(--td);color:#fff;border-bottom-right-radius:4px}
+.mk-msg.a{align-self:flex-start;background:var(--card);border:1px solid var(--bd);color:var(--tx);border-bottom-left-radius:4px}
+.mk-msg.pend{color:var(--t2)}
+.mk-msg .cp{display:block;margin-top:6px;border:0;background:none;color:var(--td);font-weight:700;font-size:13px;padding:8px 0;min-height:40px;cursor:pointer;font-family:inherit}
+.mk-erro{color:var(--rd);font-size:13px;margin:0 0 8px}
+.mk-erro:empty{display:none}
 .mk-in{display:block;width:100%;box-sizing:border-box;padding:13px;min-height:50px;border:1.5px solid var(--bd);border-radius:10px;background:#fff;color:var(--tx);font-size:16px;font-family:inherit;outline:none;-webkit-appearance:none;appearance:none}
 .mk-in:focus{border-color:var(--td);box-shadow:0 0 0 3px rgba(0,137,123,.1)}
 textarea.mk-in{resize:vertical;min-height:80px}

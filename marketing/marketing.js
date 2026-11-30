@@ -1,5 +1,5 @@
-// Central de Marketing — telas (Fase 2, sem IA). Carregado sob demanda pelo index.html.
-// Fala só com /.netlify/functions/marketing (gestor). Nada de chave ou segredo aqui.
+// Central de Marketing — telas (Fase 2 + assistente de texto da Fase 3). Carregado sob demanda pelo index.html.
+// Fala só com /.netlify/functions/marketing e /.netlify/functions/marketing-assistente (gestor). Nada de chave ou segredo aqui.
 (function () {
   'use strict';
 
@@ -17,7 +17,7 @@
     prov: { openai: 'OpenAI (IA)', google_drive: 'Google Drive', google_calendar: 'Google Agenda', instagram: 'Instagram' },
     provSt: { pending: 'Não conectado', connected: 'Conectado', error: 'Com erro', revoked: 'Revogado' }
   };
-  var ABAS = [['painel', 'Painel'], ['projetos', 'Projetos'], ['calendario', 'Calendário'], ['biblioteca', 'Biblioteca'], ['config', 'Configurações']];
+  var ABAS = [['painel', 'Painel'], ['assistente', 'Assistente'], ['projetos', 'Projetos'], ['calendario', 'Calendário'], ['biblioteca', 'Biblioteca'], ['config', 'Configurações']];
 
   var M = { view: 'painel', projetoId: null, mes: null, dia: null, lojas: null, fProj: { status: '', busca: '' }, fCal: { loja: '', tipo: '', status: '' }, fBib: { tipo: '', status: '' } };
 
@@ -48,7 +48,7 @@
     var tk = await authToken();
     if (!tk) return { ok: false, j: { mensagem: 'Sessão expirada. Entre novamente.' } };
     try {
-      var r = await fetch('/.netlify/functions/marketing', {
+      var r = await fetch('/.netlify/functions/' + (String(acao).indexOf('assistente_') === 0 ? 'marketing-assistente' : 'marketing'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tk },
         body: JSON.stringify(Object.assign({ acao: acao }, dados || {}))
@@ -105,7 +105,7 @@
       kpi('Tarefas abertas', p.tarefas.abertas, p.tarefas.atrasadas ? p.tarefas.atrasadas + ' atrasadas' : 'nenhuma atrasada') +
       kpi('Materiais', p.materiais, 'na biblioteca') +
       '<div class="mk-kpi"><div class="l">IA no mês</div><div class="v">' + brl(o.gasto_mes_brl) + '</div><div class="s">de ' + brl(o.limite_brl) + '</div><div class="mk-bar ' + cls + '"><i style="width:' + pct + '%"></i></div></div></div>';
-    h += '<div class="mk-soon"><b>Assistente de marketing (em breve)</b>Aqui você vai conversar com a IA para planejar campanhas, e ela organiza projetos, tarefas e datas. Por enquanto, tudo é cadastrado manualmente.</div>';
+    h += '<div class="card"><div class="mk-row" onclick="mktIr(\'assistente\')"><div class="m"><div class="t">Assistente de marketing</div><div class="d">Roteiros de reels, stories, legendas e ideias de campanha.</div></div><i class="ti ti-chevron-right"></i></div></div>';
     h += '<div class="card"><div class="mk-h">Próximos 30 dias</div>' + (p.proximos_eventos.length ? p.proximos_eventos.map(function (e) {
       return '<div class="mk-row" onclick="mktIr(\'calendario\')"><div class="m"><div class="t">' + esc(e.title) + '</div><div class="d">' + fmtDataHora(e.start_at) + ' · ' + esc(L.evt[e.event_type]) + '</div></div>' + badge(L.evs[e.status], e.status === 'suggested' ? 'wn' : 'ok') + '</div>';
     }).join('') : vazio('ti-calendar', 'Nada agendado nos próximos 30 dias.')) + '</div>';
@@ -364,7 +364,143 @@
     aviso(r.ok ? 'Configurações salvas.' : (r.j.mensagem || 'Não foi possível salvar.'));
   };
 
-  var TELAS = { painel: painel, projetos: projetos, calendario: calendario, biblioteca: biblioteca, config: config };
+  // ── ASSISTENTE (Fase 3, passo 1: só texto — nada é publicado nem alterado nos projetos) ──
+  var CH = { agentes: null, lista: [], projetos: [], conversaId: null, projetoId: '', agente: '', msgs: [], enviando: false, uso: null };
+
+  function novaChave() {
+    try { if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID(); } catch (e) {}
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      var r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16);
+    });
+  }
+
+  async function assistente() {
+    var rs = await Promise.all([
+      CH.agentes ? Promise.resolve({ ok: true, j: { agentes: CH.agentes } }) : api('assistente_agentes'),
+      api('assistente_conversas'),
+      api('projetos_listar', {})
+    ]);
+    if (!rs[0].ok) return erroTela(rs[0]);
+    CH.agentes = rs[0].j.agentes || [];
+    CH.lista = rs[1].ok ? (rs[1].j.conversas || []) : [];
+    CH.projetos = rs[2].ok ? (rs[2].j.projetos || []) : [];
+    if (!CH.agentes.some(function (a) { return a.code === CH.agente; })) CH.agente = CH.agentes.length ? CH.agentes[0].code : '';
+    if (CH.conversaId && !CH.msgs.length) {
+      var rm = await api('assistente_mensagens', { conversation_id: CH.conversaId });
+      if (rm.ok) { CH.msgs = rm.j.mensagens || []; CH.projetoId = (rm.j.conversa && rm.j.conversa.project_id) || ''; }
+      else CH.conversaId = null;
+    }
+    desenharAssistente();
+  }
+
+  function descAgente() {
+    var a = CH.agentes.filter(function (x) { return x.code === CH.agente; })[0];
+    return a && a.description ? a.description : '';
+  }
+
+  function desenharAssistente() {
+    if (!CH.agentes.length) { moldura(vazio('ti-robot-off', 'Nenhum agente ativo.')); return; }
+    var h = '<div class="card"><div>' +
+      '<div><label class="mk-lab">O que criar</label><select class="mk-in" id="mka-ag" onchange="mktAgente()">' +
+      CH.agentes.map(function (a) { return '<option value="' + esc(a.code) + '"' + (a.code === CH.agente ? ' selected' : '') + '>' + esc(a.name) + '</option>'; }).join('') + '</select></div>' +
+      '<div><label class="mk-lab">Projeto (opcional)</label><select class="mk-in" id="mka-pj" onchange="mktProjetoChat()"' + (CH.conversaId ? ' disabled' : '') + '>' +
+      '<option value="">Sem projeto</option>' +
+      CH.projetos.map(function (p) { return '<option value="' + esc(p.id) + '"' + (p.id === CH.projetoId ? ' selected' : '') + '>' + esc(p.title) + '</option>'; }).join('') + '</select></div></div>' +
+      '<div class="d" id="mka-desc" style="font-size:12px;color:var(--t2);margin-top:6px">' + esc(descAgente()) + '</div></div>';
+    h += '<div class="mk-chat" id="mka-msgs"></div><div class="mk-erro" id="mka-erro"></div>';
+    h += '<div class="card"><textarea class="mk-in" id="mka-txt" rows="3" maxlength="4000" placeholder="Ex.: roteiro de reels de 20 segundos para a nova coleção, mostrando 3 looks na loja"></textarea>' +
+      '<button class="btn bp" style="width:100%;margin-top:8px" id="mka-env" onclick="mktEnviar()"><i class="ti ti-send"></i> Enviar</button>' +
+      '<div class="d" id="mka-uso" style="font-size:12px;margin-top:8px"></div>' +
+      '<div class="d" style="font-size:12px;color:var(--t2);margin-top:4px">A IA só escreve textos. Nada é publicado e nada muda nos seus projetos.</div></div>';
+    h += '<div class="card"><div class="mk-h">Conversas recentes</div>' +
+      '<button class="btn" style="width:100%;margin-bottom:8px" onclick="mktNovaConversa()"><i class="ti ti-plus"></i> Nova conversa</button>' +
+      (CH.lista.length ? CH.lista.map(function (c) {
+        return '<div class="mk-row" onclick="mktAbrirConversa(\'' + esc(c.id) + '\')"><div class="m"><div class="t">' + esc(c.title) + '</div><div class="d">' + fmtDataHora(c.updated_at) + '</div></div></div>';
+      }).join('') : vazio('ti-history', 'Nenhuma conversa ainda.')) +
+      (CH.conversaId ? '<button class="btn" style="width:100%;margin-top:8px" onclick="mktArquivarConversa()">Arquivar esta conversa</button>' : '') + '</div>';
+    moldura(h);
+    pintarMsgs();
+    pintarUso();
+  }
+
+  function pintarMsgs() {
+    var b = $('mka-msgs'); if (!b) return;
+    if (!CH.msgs.length) { b.innerHTML = vazio('ti-message-circle', 'Escreva o que precisa e a IA cria o texto.'); return; }
+    b.innerHTML = CH.msgs.map(function (m, i) {
+      if (m.pendente) return '<div class="mk-msg a pend"><i class="ti ti-loader"></i> Escrevendo...</div>';
+      if (m.role === 'user') return '<div class="mk-msg u">' + esc(m.content) + '</div>';
+      return '<div class="mk-msg a">' + esc(m.content) + '<button class="cp" onclick="mktCopiar(' + i + ',this)"><i class="ti ti-copy"></i> Copiar</button></div>';
+    }).join('');
+    var ult = b.lastElementChild; if (ult && ult.scrollIntoView) ult.scrollIntoView({ block: 'nearest' });
+  }
+  function pintarUso() {
+    var e = $('mka-uso'); if (!e || !CH.uso) return;
+    e.textContent = 'IA no mês: ' + brl(CH.uso.gasto_mes_brl) + ' de ' + brl(CH.uso.limite_brl) + (CH.uso.em_alerta ? ' — perto do limite' : '');
+    e.style.color = CH.uso.em_alerta ? 'var(--rd)' : 'var(--t2)';
+  }
+  function erroChat(t) { var e = $('mka-erro'); if (e) e.textContent = t || ''; }
+
+  window.mktAgente = function () { CH.agente = val('mka-ag'); var d = $('mka-desc'); if (d) d.textContent = descAgente(); };
+  window.mktProjetoChat = function () { CH.projetoId = val('mka-pj'); };
+  window.mktCopiar = function (i, btn) {
+    var t = CH.msgs[i] && CH.msgs[i].content; if (!t) return;
+    function feito() {
+      if (!btn) return;
+      var antes = btn.innerHTML; btn.innerHTML = '<i class="ti ti-check"></i> Copiado';
+      setTimeout(function () { btn.innerHTML = antes; }, 1500);
+    }
+    function alternativa() {
+      var ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+      ta.remove();
+      if (ok) feito(); else aviso('Não foi possível copiar. Selecione o texto e copie manualmente.');
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(feito, alternativa); else alternativa();
+  };
+
+  window.mktEnviar = async function () {
+    if (CH.enviando) return;
+    var ta = $('mka-txt'); if (!ta) return;
+    var msg = ta.value.trim();
+    if (!msg) { erroChat('Escreva uma mensagem.'); return; }
+    var nova = !CH.conversaId;
+    CH.enviando = true; erroChat('');
+    var btn = $('mka-env'); if (btn) btn.disabled = true;
+    CH.msgs.push({ role: 'user', content: msg }); CH.msgs.push({ pendente: true });
+    ta.value = ''; pintarMsgs();
+    var r = await api('assistente_enviar', {
+      mensagem: msg, agente: CH.agente, conversation_id: CH.conversaId || undefined,
+      project_id: CH.conversaId ? undefined : (CH.projetoId || undefined), chave: novaChave()
+    });
+    CH.enviando = false;
+    CH.msgs.pop(); // tira o "Escrevendo..."
+    var btn2 = $('mka-env'); if (btn2) btn2.disabled = false;
+    if (!r.ok) {
+      CH.msgs.pop(); // tira a mensagem enviada: nada foi gravado; devolve o texto para tentar de novo
+      var ta2 = $('mka-txt'); if (ta2 && !ta2.value) ta2.value = msg;
+      pintarMsgs(); erroChat((r.j && r.j.mensagem) || 'Não foi possível enviar.');
+      return;
+    }
+    CH.msgs.push({ role: 'assistant', content: r.j.mensagem.content });
+    CH.uso = r.j.uso || CH.uso;
+    if (r.j.conversation_id) CH.conversaId = r.j.conversation_id;
+    if (nova && M.view === 'assistente') return assistente();  // atualiza lista e trava o projeto da conversa
+    pintarMsgs(); pintarUso();
+    if (r.j.aviso) erroChat(r.j.aviso);
+  };
+
+  window.mktNovaConversa = function () { CH.conversaId = null; CH.msgs = []; CH.projetoId = ''; mktIr('assistente'); };
+  window.mktAbrirConversa = function (id) { CH.conversaId = id; CH.msgs = []; mktIr('assistente'); };
+  window.mktArquivarConversa = async function () {
+    if (!CH.conversaId || !window.confirm('Arquivar esta conversa? Ela sai da lista.')) return;
+    var r = await api('assistente_arquivar', { conversation_id: CH.conversaId });
+    if (!r.ok) return aviso((r.j && r.j.mensagem) || 'Não foi possível arquivar.');
+    CH.conversaId = null; CH.msgs = []; CH.projetoId = '';
+    mktIr('assistente');
+  };
+
+  var TELAS = { painel: painel, assistente: assistente, projetos: projetos, calendario: calendario, biblioteca: biblioteca, config: config };
   window.mktIr = async function (v) {
     if (!TELAS[v]) v = 'painel';
     M.view = v; if (v !== 'projetos') M.projetoId = null;
