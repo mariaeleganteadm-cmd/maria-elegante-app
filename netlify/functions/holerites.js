@@ -198,6 +198,12 @@ exports.handler = async function (event) {
           if (!rin.ok) return resp(400, { codigo: 'ARQUIVO_NAO_ENVIADO', mensagem: 'Um dos arquivos não chegou ao servidor. Tente de novo.' });
         }
 
+        // um arquivo já ligado a um holerite nunca pode ser ligado a outro (evita mandar o PDF de uma pessoa para outra)
+        var pathsN = itens.map(function (x) { return x.arquivo_path; });
+        var rusa = await rest('GET', 'holerites?arquivo_path=in.(' + pathsN.join(',') + ')&select=id');
+        if (!rusa.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível conferir os arquivos.' });
+        if (rusa.j.length) return resp(400, { codigo: 'ARQUIVO_EM_USO', mensagem: 'Um dos arquivos já pertence a outro holerite.' });
+
         var rlote2 = await rest('POST', 'holerite_lotes', { empresa_id: emp, mes: mes, ano: ano, pdf_nome: pdfNome, total_encontrados: itens.length, status: 'pronto' }, true);
         if (!rlote2.ok || !rlote2.j.length) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível criar o lote.' });
         var lote2 = rlote2.j[0].id;
@@ -208,7 +214,7 @@ exports.handler = async function (event) {
         var antigos = [];
         for (var ik = 0; ik < itens.length; ik++) {
           var item = itens[ik], ex = jaTem2[item.func_id];
-          var dadosH = { lote_id: lote2, status: 'pendente', arquivo_path: item.arquivo_path, paginas: item.paginas };
+          var dadosH = { lote_id: lote2, status: 'pendente', arquivo_path: item.arquivo_path, paginas: item.paginas, enviado_em: null, assinado_em: null };
           if (ex) {
             var rup = await rest('PATCH', 'holerites?id=eq.' + ex.id + eq, dadosH);
             if (!rup.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível atualizar os holerites.' });

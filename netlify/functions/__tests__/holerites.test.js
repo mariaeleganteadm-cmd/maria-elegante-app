@@ -176,14 +176,22 @@ function como(p, id) { perfil = p; funcId = id; }
 
   // sucesso: Edna (5) já tinha holerite de 11/2026 (id 1, arquivo P1) → é substituído; 8 é nova
   var P5 = '7/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.pdf'; db.storage[P5] = true;
+  // A4: o existente estava assinado; ao substituir, a assinatura e a data de envio são apagadas
+  db.holerites[0].status = 'assinado'; db.holerites[0].assinado_em = '2026-11-20T10:00:00Z'; db.holerites[0].enviado_em = '2026-11-19T10:00:00Z';
+  // A5: arquivo que já pertence a outro holerite (P1 é da Edna) não pode ser ligado a outra pessoa
+  r = await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(8, [1], P1)] });
+  ok('importar: arquivo já ligado a outro holerite recusado (ARQUIVO_EM_USO)', r.statusCode === 400 && r.j.codigo === 'ARQUIVO_EM_USO', r);
+  ok('…e nenhum lote foi criado', db.lotes === 0);
   r = await call({ acao: 'importar', mes: 11, ano: 2026, pdf_nome: 'x.pdf', itens: [item(5, [1], P4, 'Edna Ferreira da Silva de ANDRADE'), item(8, [2], P5, 'Naiára  Maria dos Santos')] });
   ok('importar novo formato: 200', r.statusCode === 200 && r.j.total === 2, r);
   ok('importar: o existente recebeu o NOVO arquivo e as páginas, e voltou a pendente', db.holerites[0].arquivo_path === P4 && db.holerites[0].paginas.join() === '1' && db.holerites[0].status === 'pendente', db.holerites[0]);
+  ok('importar: substituir apaga assinatura e data de envio do anterior', db.holerites[0].assinado_em === null && db.holerites[0].enviado_em === null, db.holerites[0]);
   ok('importar: a nova funcionária ganhou holerite com arquivo e páginas', db.holerites.some(function (x) { return x.func_id === 8 && x.arquivo_path === P5 && x.paginas.join() === '2' && x.status === 'pendente'; }));
   ok('importar: o PDF antigo substituído foi apagado do armazenamento', db.deleted.indexOf(P1) >= 0);
   ok('importar: aprende os nomes do PDF já normalizados (sem acento, sem espaço duplo)', db.nomesGravados.length === 2 && db.nomesGravados[0].nome_norm === 'EDNA FERREIRA DA SILVA DE ANDRADE' && db.nomesGravados[1].nome_norm === 'NAIARA MARIA DOS SANTOS' && db.nomesGravados[1].func_id === 8, db.nomesGravados);
   ok('importar: nome de uma palavra só não é aprendido', (function () { db.nomesGravados = []; return true; })());
-  r = await call({ acao: 'importar', mes: 12, ano: 2026, itens: [item(6, [1], P3, 'Maria')] });
+  var P6 = '7/ffffffff-ffff-4fff-8fff-ffffffffffff.pdf'; db.storage[P6] = true;
+  r = await call({ acao: 'importar', mes: 12, ano: 2026, itens: [item(6, [1], P6, 'Maria')] });
   ok('importar: nome com 1 palavra não vai para o mapa', r.statusCode === 200 && db.nomesGravados.length === 0, db.nomesGravados);
 
   // ── importar formato antigo continua funcionando (app aberto numa versão velha) ──
