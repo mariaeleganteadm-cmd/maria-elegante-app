@@ -229,6 +229,37 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;b
 svg{max-width:100%;overflow:visible}
 table{width:100%;font-size:13px;border-collapse:collapse}
 table td{padding:6px 4px;vertical-align:middle}
+
+/* ── LAYOUT RESPONSIVO (qualquer celular, inclusive "site para computador") ── */
+.mx{text-align:center}
+.mx label{font-size:12px}
+.mx .v{font-size:clamp(15px,4.8vw,20px)}
+.mx .s{font-size:11px}
+.ct2{font-size:12px}
+.rs{font-size:12px}
+.bx{font-size:11px}
+.h1{font-size:clamp(18px,5vw,22px)}
+.mp{font-size:14px;min-height:40px}
+.nb{min-height:64px;gap:3px;font-size:11px}
+.nb i{font-size:24px}
+.nb span,.nb span{display:block!important;font-size:11px!important;font-weight:600}
+@media(max-width:360px){.nb span{font-size:10px!important}}
+.g3>.mx:last-child:nth-child(odd){grid-column:1/-1}
+@media(min-width:361px) and (max-width:480px){
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g3>.mx:last-child:nth-child(odd){grid-column:auto}
+  .g3 .mx{padding:10px 4px}
+  .g3 .mx .v{font-size:clamp(13px,4.3vw,17px)}
+}
+@media(min-width:700px){
+  .ct{max-width:860px;padding:16px 16px 100px}
+  .card{padding:18px;border-radius:16px}
+  .tb{padding:12px 20px}
+}
+/* Celular com tela larga virtual (modo "site para computador"): amplia tudo para ficar legível */
+@media(min-width:700px) and (pointer:coarse){
+  #app{zoom:1.35;min-height:calc(100dvh / 1.35)}
+}
 </style>
 </head>
 <body>
