@@ -1304,7 +1304,7 @@ function sair(){
 
 function buildNav(tipo,modulo){
   const ns={
-    gestor:[{id:'g-metas',i:'ti-bolt',l:'Vendas'},{id:'g-metames',i:'ti-target',l:'Meta do mês'},{id:'g-mais',i:'ti-chart-bar',l:'Relatório'},{id:'g-config',i:'ti-settings',l:'Empresa'}],
+    gestor:[{id:'g-metas',i:'ti-bolt',l:'Vendas'},{id:'g-metames',i:'ti-target',l:'Meta do mês'},{id:'g-mais',i:'ti-chart-bar',l:'Relatório'},{id:'g-painel',i:'ti-layout-dashboard',l:'Painel'},{id:'g-config',i:'ti-settings',l:'Empresa'}],
     gerente:[{id:'r-painel',i:'ti-chart-bar',l:'Painel'},{id:'f-rel',i:'ti-report-analytics',l:'Relatório'},{id:'f-check',i:'ti-checkbox',l:'Checklist'}],
     vendedora:[{id:'f-metas',i:'ti-chart-bar',l:'Metas'},{id:'f-rel',i:'ti-report-analytics',l:'Relatório'},{id:'f-check',i:'ti-checkbox',l:'Checklist'}]
   };
@@ -1315,6 +1315,218 @@ function buildNav(tipo,modulo){
   document.getElementById('bn').innerHTML=botaoHome+(ns[tipo]||ns.vendedora).map(function(x){
     return '<button class="nb" id="n-'+x.id+'" onclick="navTo(this.dataset.id)" data-id="'+x.id+'"><i class="ti '+x.i+'"></i><span>'+x.l+'</span></button>';
   }).join('');
+}
+
+// ═══ PAINEL GERENCIAL (gestor): vendas por dia/semana x mesmo período do ano anterior + planejamento ═══
+var PG={mes:0,ano:0,fil:'',modo:'data'};
+var PG_DIAS=['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
+function pgLyDate(d,modo){
+  if(modo==='sem'){var x=new Date(d.getTime());x.setDate(x.getDate()-364);return x;}
+  var y=d.getFullYear()-1,m=d.getMonth();
+  var x2=new Date(y,m,d.getDate(),12);
+  if(x2.getMonth()!==m)x2=new Date(y,m+1,0,12);
+  return x2;
+}
+function pgDelta(a,b){
+  if(!(b>0))return '<span style="color:var(--t2)">—</span>';
+  var d=(a/b-1)*100,c=d>=0?'#00695C':'#E24B4A';
+  return '<span style="color:'+c+';font-weight:700;white-space:nowrap">'+(d>=0?'▲ +':'▼ ')+d.toFixed(1).replace('.',',')+'%</span>';
+}
+function pgDm(d){return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0');}
+function pgAplicar(){
+  PG.mes=parseInt(document.getElementById('pg-mes').value,10);
+  PG.ano=parseInt(document.getElementById('pg-ano').value,10);
+  PG.fil=document.getElementById('pg-fil').value;
+  PG.modo=document.getElementById('pg-modo').value;
+  gPainel();
+}
+async function gPainel(){
+  var hoje=new Date();hoje.setHours(12,0,0,0);
+  if(!PG.mes){PG.mes=hoje.getMonth()+1;PG.ano=hoje.getFullYear();}
+  AZUL.aviso='';AZUL.naoMapeado=null;
+  var fils=await gt('filiais','?select=id,nome,azul_filial'+eid()+'&order=nome');
+  fils=fils.filter(function(f){return f.azul_filial;});
+  var alvo=PG.fil?fils.filter(function(f){return String(f.id)===String(PG.fil);}):fils;
+  var m=PG.mes,a=PG.ano;
+  var ini=new Date(a,m-1,1,12),fimM=new Date(a,m,0,12),nIni=new Date(a,m,1,12),nFim=new Date(a,m+1,0,12);
+  var lyIni=pgLyDate(ini,PG.modo),lnFim=pgLyDate(nFim,PG.modo);
+
+  var anos=[hoje.getFullYear(),hoje.getFullYear()-1];
+  var ctrl='<div class="card" style="padding:12px;margin-bottom:12px">'
+    +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'
+    +'<div class="fi"><label>Mês</label><select id="pg-mes" onchange="pgAplicar()">'
+    +MESES.map(function(n,i){return '<option value="'+(i+1)+'"'+(i+1===m?' selected':'')+'>'+n+'</option>';}).join('')+'</select></div>'
+    +'<div class="fi"><label>Ano</label><select id="pg-ano" onchange="pgAplicar()">'
+    +anos.map(function(y){return '<option value="'+y+'"'+(y===a?' selected':'')+'>'+y+'</option>';}).join('')+'</select></div>'
+    +'<div class="fi"><label>Loja</label><select id="pg-fil" onchange="pgAplicar()"><option value="">Todas as lojas</option>'
+    +fils.map(function(f){return '<option value="'+f.id+'"'+(String(f.id)===String(PG.fil)?' selected':'')+'>'+f.nome+'</option>';}).join('')+'</select></div>'
+    +'<div class="fi"><label>Comparar com</label><select id="pg-modo" onchange="pgAplicar()">'
+    +'<option value="data"'+(PG.modo==='data'?' selected':'')+'>Mesma data'
+    +'<option value="sem"'+(PG.modo==='sem'?' selected':'')+'>Mesmo dia da semana</option></select></div>'
+    +'</div></div>';
+  var tit='<div class="h1"><i class="ti ti-layout-dashboard"></i> Painel gerencial</div>';
+  document.getElementById('ct').innerHTML=tit+ctrl+'<div class="ld"><i class="ti ti-loader"></i>Buscando vendas na Azul (este ano e o ano anterior)...</div>';
+
+  var rs;
+  try{
+    var tarefas=[];
+    alvo.forEach(function(f){
+      tarefas.push(function(){return azulVendasPeriodo(f.azul_filial,isoD(ini),isoD(fimM));});
+      tarefas.push(function(){return azulVendasPeriodo(f.azul_filial,isoD(lyIni),isoD(lnFim));});
+    });
+    rs=await azulLote(tarefas,2);
+  }catch(e){
+    console.error('Painel:',e);
+    document.getElementById('ct').innerHTML=tit+ctrl+'<div class="ae aer" style="display:flex;align-items:center;gap:10px;justify-content:space-between"><span>Não foi possível carregar as vendas da Azul ('+e.message+').</span><button class="btn bsm" onclick="AZUL.pausado=false;gPainel()">Tentar de novo</button></div>';
+    return;
+  }
+  var ty={},ly={};
+  rs.forEach(function(arr,i){
+    var mapa=(i%2===0)?ty:ly;
+    arr.forEach(function(v){
+      if(v.situacao_codigo!==1)return;
+      var d=String(v.data).slice(0,10);
+      mapa[d]=(mapa[d]||0)+(Number(v.total_real_venda)||0);
+    });
+  });
+
+  // metas do mês
+  var funcs=await gt('funcionarias','?select=id,filial_id'+eid());
+  var idsAlvo={};alvo.forEach(function(f){idsAlvo[f.id]=true;});
+  var okF={};funcs.forEach(function(f){if(idsAlvo[f.filial_id])okF[f.id]=true;});
+  var metaRows=await gt('metas_mensais','?mes=eq.'+m+'&ano=eq.'+a+eid()+'&select=func_id,valor');
+  var meta=0;metaRows.forEach(function(r){if(okF[r.func_id])meta+=Number(r.valor)||0;});
+
+  // dias do mês
+  var N=fimM.getDate(),dias=[],tyMtd=0,lyMtd=0,lyTot=0,tyTot=0,tyHoje=0,lyHoje=0,proxTy=0;
+  for(var d=1;d<=N;d++){
+    var dt=new Date(a,m-1,d,12),iso=isoD(dt),lyd=pgLyDate(dt,PG.modo),lyiso=isoD(lyd);
+    var cmp=dt<hoje,ehHoje=isoD(dt)===isoD(hoje),fut=dt>hoje;
+    var o={d:d,dt:dt,dow:dt.getDay(),ty:fut?null:(ty[iso]||0),ly:ly[lyiso]||0,cmp:cmp,hoje:ehHoje,fut:fut};
+    dias.push(o);
+    lyTot+=o.ly;
+    if(!fut)tyTot+=o.ty;
+    if(cmp){tyMtd+=o.ty;lyMtd+=o.ly;}
+    if(ehHoje){tyHoje=o.ty;lyHoje=o.ly;}
+  }
+  var g=lyMtd>0?Math.max(-0.5,Math.min(1,tyMtd/lyMtd-1)):0;
+  var mesAtual=(a===hoje.getFullYear()&&m===hoje.getMonth()+1);
+  var mesPassado=dt_lt(fimM,hoje);
+  function dt_lt(x,y){return isoD(x)<isoD(y);}
+  var proj=tyMtd;
+  dias.forEach(function(o){
+    if(o.hoje)proj+=Math.max(o.ty,o.ly*(1+g));
+    else if(o.fut)proj+=o.ly*(1+g);
+  });
+  if(mesPassado)proj=tyTot;
+
+  // KPIs
+  function kpi(ic,rot,val,sub){
+    return '<div class="card" style="padding:12px;text-align:center"><div style="font-size:12px;color:var(--t2)"><i class="ti '+ic+'"></i> '+rot+'</div>'
+      +'<div style="font-size:clamp(16px,4.8vw,20px);font-weight:800;margin-top:2px">'+val+'</div>'
+      +(sub?'<div style="font-size:11px;color:var(--t2);margin-top:2px">'+sub+'</div>':'')+'</div>';
+  }
+  var ate=mesAtual?'até ontem':'no mês';
+  var h=tit+ctrl+avisoAzulHtml();
+  h+='<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px">'
+    +kpi('ti-cash','Vendido '+ate,fi(tyMtd+(mesPassado?tyTot-tyMtd:0)),pgDelta(tyMtd+(mesPassado?tyTot-tyMtd:0),lyMtd+(mesPassado?lyTot-lyMtd:0))+' vs ano anterior')
+    +kpi('ti-history','Ano anterior (mesmo período)',fi(lyMtd+(mesPassado?lyTot-lyMtd:0)),'mês fechado: '+fi(lyTot))
+    +kpi('ti-target','Meta do mês',meta>0?fi(meta):'—',meta>0?Math.round(proj/meta*100)+'% projetado':'sem metas')
+    +kpi('ti-trending-up','Projeção do mês',fi(proj),meta>0?(proj>=meta?'acima da meta':'faltam '+fi(meta-proj)+' p/ a meta'):'')
+    +'</div>';
+  if(mesAtual)h+='<div style="font-size:12px;color:var(--t2);margin:-4px 2px 12px">Hoje ('+pgDm(hoje)+') está parcial ('+fi(tyHoje)+') e fica fora da comparação. Ritmo atual: '+(g>=0?'+':'')+(g*100).toFixed(1).replace('.',',')+'% sobre o ano anterior.</div>';
+
+  // semanas (segunda a domingo)
+  var sem=[],cur=null;
+  dias.forEach(function(o){
+    if(!cur||o.dow===1){cur={ini:o.dt,fim:o.dt,ty:0,lyC:0,lyF:0,n:0,c:0,fut:false};sem.push(cur);}
+    cur.fim=o.dt;cur.n++;cur.lyF+=o.ly;
+    if(o.cmp){cur.ty+=o.ty;cur.lyC+=o.ly;cur.c++;}
+    if(o.hoje||o.fut)cur.fut=true;
+  });
+  h+='<div class="card"><div class="ct2"><i class="ti ti-calendar-week"></i>Por semana (seg a dom)</div>'
+    +'<div style="display:grid;grid-template-columns:1.25fr 1fr 1fr .9fr;gap:6px;font-size:11px;color:var(--t2);padding-bottom:6px;border-bottom:1px solid var(--bd)"><span>Semana</span><span style="text-align:right">Este ano</span><span style="text-align:right">Ano ant.</span><span style="text-align:right">Δ</span></div>';
+  sem.forEach(function(w,i){
+    h+='<div style="display:grid;grid-template-columns:1.25fr 1fr 1fr .9fr;gap:6px;align-items:center;padding:9px 0;border-bottom:1px solid var(--bd);font-size:13px">'
+      +'<span><strong>S'+(i+1)+'</strong> <span style="font-size:11px;color:var(--t2)">'+pgDm(w.ini)+'–'+pgDm(w.fim)+'</span></span>'
+      +'<span style="text-align:right;font-weight:700">'+(w.c>0?fi(w.ty):'—')+'</span>'
+      +'<span style="text-align:right;color:var(--t2)">'+fi(w.c>0?w.lyC:w.lyF)+(w.c>0&&w.fut?'<div style="font-size:10px">cheia: '+fi(w.lyF)+'</div>':'')+'</span>'
+      +'<span style="text-align:right">'+pgDelta(w.ty,w.lyC)+'</span></div>';
+  });
+  h+='</div>';
+
+  // por dia
+  var maxV=1;dias.forEach(function(o){maxV=Math.max(maxV,o.ty||0,o.ly);});
+  h+='<div class="card"><div class="ct2"><i class="ti ti-chart-bar"></i>Por dia</div>'
+    +'<div style="font-size:11px;color:var(--t2);margin-bottom:8px"><span style="color:#00897B">■</span> este ano &nbsp; <span style="color:#B0BEC5">■</span> ano anterior ('+(PG.modo==='sem'?'mesmo dia da semana':'mesma data')+')</div>';
+  dias.forEach(function(o){
+    var lyd=pgLyDate(o.dt,PG.modo);
+    h+='<div style="padding:7px 0;border-top:1px solid var(--bd)'+(o.hoje?';background:#FFF8E1;margin:0 -8px;padding-left:8px;padding-right:8px':'')+'">'
+      +'<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:13px;gap:8px">'
+      +'<span><strong>'+PG_DIAS[o.dow]+' '+pgDm(o.dt)+'</strong>'+(o.hoje?' <span style="font-size:11px;color:#BA7517">hoje · parcial</span>':'')+'</span>'
+      +'<span><strong>'+(o.fut?'—':fi(o.ty))+'</strong> <span style="color:var(--t2);font-size:12px">/ '+fi(o.ly)+'</span> '+(o.cmp?pgDelta(o.ty,o.ly):'')+'</span></div>'
+      +'<div style="height:5px;background:#ECEFF1;border-radius:3px;margin-top:5px;overflow:hidden"><div style="height:5px;width:'+((o.ty||0)/maxV*100)+'%;background:#00897B"></div></div>'
+      +'<div style="height:5px;background:#ECEFF1;border-radius:3px;margin-top:3px;overflow:hidden"><div style="height:5px;width:'+(o.ly/maxV*100)+'%;background:#B0BEC5"></div></div>'
+      +'<div style="font-size:10px;color:var(--t2);margin-top:2px">ano ant.: '+PG_DIAS[lyd.getDay()]+' '+brD(isoD(lyd))+'</div>'
+      +'</div>';
+  });
+  h+='</div>';
+
+  // planejamento: próxima semana (só no mês atual)
+  if(mesAtual){
+    var dow=hoje.getDay(),ate2=((1-dow+7)%7)||7;
+    var segP=new Date(hoje.getFullYear(),hoje.getMonth(),hoje.getDate()+ate2,12);
+    var psem=[],sLy=0,sSug=0,sPrecisa=0,faltaMeta=Math.max(meta-(tyMtd+tyHoje),0);
+    // LY dos dias que ainda restam no mês (depois de hoje) para dividir o que falta da meta
+    var lyRest=0;
+    dias.forEach(function(o){if(o.fut)lyRest+=o.ly;});
+    for(var k=0;k<7;k++){
+      var dd=new Date(segP.getFullYear(),segP.getMonth(),segP.getDate()+k,12);
+      var lyv=ly[isoD(pgLyDate(dd,PG.modo))]||0;
+      var dentro=dd.getMonth()===m-1&&dd.getFullYear()===a;
+      var sug=lyv*(1+g);
+      var prec=(dentro&&lyRest>0)?faltaMeta*lyv/lyRest:0;
+      psem.push({dt:dd,ly:lyv,sug:sug,prec:prec,dentro:dentro});
+      sLy+=lyv;sSug+=sug;sPrecisa+=prec;
+    }
+    h+='<div class="card" style="border-top:3px solid #00897B"><div class="ct2"><i class="ti ti-calendar-event"></i>Planejar a próxima semana ('+pgDm(psem[0].dt)+' a '+pgDm(psem[6].dt)+')</div>'
+      +'<div style="font-size:12px;color:var(--t2);margin-bottom:8px">Sugestão = vendas do ano anterior nos mesmos dias × ritmo atual ('+(g>=0?'+':'')+(g*100).toFixed(1).replace('.',',')+'%).'
+      +(meta>0&&faltaMeta>0?' "Para a meta" divide o que falta ('+fi(faltaMeta)+') pelo padrão do ano anterior.':'')+'</div>'
+      +'<div style="display:grid;grid-template-columns:1fr 1fr 1fr'+(meta>0&&faltaMeta>0?' 1fr':'')+';gap:6px;font-size:11px;color:var(--t2);padding-bottom:6px;border-bottom:1px solid var(--bd)"><span>Dia</span><span style="text-align:right">Ano ant.</span><span style="text-align:right">Sugestão</span>'+(meta>0&&faltaMeta>0?'<span style="text-align:right">Para a meta</span>':'')+'</div>';
+    psem.forEach(function(p){
+      h+='<div style="display:grid;grid-template-columns:1fr 1fr 1fr'+(meta>0&&faltaMeta>0?' 1fr':'')+';gap:6px;padding:8px 0;border-bottom:1px solid var(--bd);font-size:13px">'
+        +'<span><strong>'+PG_DIAS[p.dt.getDay()]+'</strong> <span style="font-size:11px;color:var(--t2)">'+pgDm(p.dt)+'</span></span>'
+        +'<span style="text-align:right;color:var(--t2)">'+fi(p.ly)+'</span>'
+        +'<span style="text-align:right;font-weight:700">'+fi(p.sug)+'</span>'
+        +(meta>0&&faltaMeta>0?'<span style="text-align:right;color:#00695C;font-weight:700">'+(p.dentro?fi(p.prec):'—')+'</span>':'')+'</div>';
+    });
+    h+='<div style="display:flex;justify-content:space-between;margin-top:10px;font-size:14px;font-weight:800"><span>Total da semana</span><span>'+fi(sSug)+(meta>0&&faltaMeta>0?' <span style="color:#00695C;font-size:12px">· p/ meta '+fi(sPrecisa)+'</span>':'')+'</span></div>'
+      +'<div style="font-size:11px;color:var(--t2);margin-top:2px">Ano anterior na mesma semana: '+fi(sLy)+'</div></div>';
+  }
+
+  // planejamento: próximo mês
+  if(mesAtual||mesPassado||true){
+    var nN=nFim.getDate(),nLy=0,bl={1:0,2:0,3:0,4:0};
+    for(var q=1;q<=nN;q++){
+      var nd=new Date(nIni.getFullYear(),nIni.getMonth(),q,12);
+      var lv=ly[isoD(pgLyDate(nd,PG.modo))]||0;
+      nLy+=lv;bl[q<=7?1:q<=14?2:q<=21?3:4]+=lv;
+    }
+    var nSug=nLy*(1+g);
+    h+='<div class="card" style="border-top:3px solid #5E35B1"><div class="ct2"><i class="ti ti-calendar-plus"></i>Planejar '+MESES[nIni.getMonth()]+'/'+nIni.getFullYear()+'</div>';
+    if(nLy>0){
+      h+='<div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:8px"><span>Ano anterior no mês: <strong>'+fi(nLy)+'</strong></span><span>Sugestão: <strong style="color:#5E35B1">'+fi(nSug)+'</strong></span></div>'
+        +'<div style="font-size:12px;color:var(--t2);margin-bottom:6px">Sugestão = ano anterior × ritmo atual ('+(g>=0?'+':'')+(g*100).toFixed(1).replace('.',',')+'%). Divisão pelas semanas, com o peso que cada uma teve no ano anterior:</div>';
+      [[1,'1 a 7'],[2,'8 a 14'],[3,'15 a 21'],[4,'22 a '+nN]].forEach(function(x){
+        var pct=nLy>0?bl[x[0]]/nLy*100:0;
+        h+='<div style="display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--bd);font-size:13px"><span><strong>Semana '+x[0]+'</strong> <span style="font-size:11px;color:var(--t2)">(dias '+x[1]+' · '+Math.round(pct)+'%)</span></span><span><strong>'+fi(nSug*pct/100)+'</strong></span></div>';
+      });
+    }else{
+      h+='<div style="font-size:13px;color:var(--t2)">Sem vendas do ano anterior nesse período para usar de base.</div>';
+    }
+    h+='</div>';
+  }
+  document.getElementById('ct').innerHTML=h;
 }
 
 function btnVoltar(){
@@ -1340,7 +1552,7 @@ async function navTo(id){
       }catch(e){console.error(e);}
     }
   }
-  const fns={g_metas:gMetas,g_equipe:gEquipe,g_metames:gMetaMes,g_fin:gFinVendas,g_docs:gDocs,g_comunic:gComunic,g_mais:gMais,g_config:gConfig,r_painel:gGerente,f_metas:fMetas,f_rel:fRelatorio,f_check:fCheck,f_docs:fDocs,f_comunic:fComunic,e_estoque:eEstoque,m_painel:function(){return mktTela('painel');}};
+  const fns={g_metas:gMetas,g_equipe:gEquipe,g_metames:gMetaMes,g_fin:gFinVendas,g_painel:gPainel,g_docs:gDocs,g_comunic:gComunic,g_mais:gMais,g_config:gConfig,r_painel:gGerente,f_metas:fMetas,f_rel:fRelatorio,f_check:fCheck,f_docs:fDocs,f_comunic:fComunic,e_estoque:eEstoque,m_painel:function(){return mktTela('painel');}};
   const fn=fns[id.replace(/-/g,'_')];
   if(fn){
     try{await fn();}
