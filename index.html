@@ -1736,98 +1736,116 @@ async function vendasMisturadas(antigas,mes,ano){
   }
 }
 
-// ── META POR SEMANA (baseada nos 3 meses anteriores da Azul) ──
-var PESOS_PADRAO={1:0.30,2:0.25,3:0.25,4:0.20};
-function semBloco(dia){return dia<=7?1:dia<=14?2:dia<=21?3:4;}
-// Participação de cada bloco (dias 1-7, 8-14, 15-21, 22-fim) no total de cada mês anterior, tirando a média
-async function azulPesosSemanais(mes,ano){
+// ── META POR DIA E SEMANA (sazonal: usa o mesmo mês do ano anterior na Azul) ──
+// Cada dia pesa o quanto vendeu no ano anterior (média entre a mesma data e o mesmo dia da semana).
+// Assim semanas fortes (ex.: Natal) recebem uma fatia maior da meta do mês.
+function pgSemanasMes(mes,ano){
+  var N=new Date(ano,mes,0).getDate(),sem=[],cur=null;
+  for(var d=1;d<=N;d++){
+    var dt=new Date(ano,mes-1,d,12);
+    if(!cur||dt.getDay()===1){cur={ini:d,fim:d,dias:[]};sem.push(cur);}
+    cur.fim=d;cur.dias.push(d);
+  }
+  return sem;
+}
+async function azulPesosDia(mes,ano){
   var chave=(S&&S.func?S.func.id:0)+'|'+mes+'|'+ano;
   AZUL.pesos=AZUL.pesos||{};
   if(AZUL.pesos[chave])return AZUL.pesos[chave];
-  var res={pesos:PESOS_PADRAO,meses:0,padrao:true};
+  var N=new Date(ano,mes,0).getDate(),pes={},padrao=true,tot=0;
+  var datas=[],todas=[];
+  for(var d=1;d<=N;d++){
+    var dt=new Date(ano,mes-1,d,12);
+    var a=isoD(pgLyDate(dt,'data')),b=isoD(pgLyDate(dt,'sem'));
+    datas.push([d,a,b]);todas.push(a,b);
+  }
+  var porDia={};
   try{
-    var ini=new Date(ano,mes-4,1),fim=new Date(ano,mes-1,0);
-    var vendas=await azulVendasPeriodo(null,isoD(ini),isoD(fim));
-    var porMes={};
+    todas.sort();
+    var opt=(S&&S.tipo==='vendedora')?{rateio:'1'}:undefined;
+    var vendas=await azulVendasPeriodo(null,todas[0],todas[todas.length-1],opt);
     vendas.forEach(function(v){
       if(v.situacao_codigo!==1)return;
-      var d=String(v.data).slice(0,10).split('-');
-      var k=d[0]+'-'+d[1];
-      if(!porMes[k])porMes[k]={1:0,2:0,3:0,4:0,t:0};
-      var val=Number(v.total_real_venda)||0;
-      porMes[k][semBloco(+d[2])]+=val;porMes[k].t+=val;
+      var k=String(v.data).slice(0,10);
+      porDia[k]=(porDia[k]||0)+(Number(v.total_real_venda)||0);
     });
-    var acc={1:0,2:0,3:0,4:0},n=0;
-    Object.keys(porMes).forEach(function(k){
-      var m=porMes[k];
-      if(m.t<=0)return;
-      for(var i=1;i<=4;i++)acc[i]+=m[i]/m.t;
-      n++;
-    });
-    if(n>0){
-      var pes={};for(var j=1;j<=4;j++)pes[j]=acc[j]/n;
-      res={pesos:pes,meses:n,padrao:false};
-    }
-  }catch(e){console.error('Pesos semanais:',e);}
+  }catch(e){console.error('Pesos por dia:',e);}
+  datas.forEach(function(x){
+    var w=((porDia[x[1]]||0)+(porDia[x[2]]||0))/2;
+    pes[x[0]]=w;tot+=w;
+  });
+  if(tot>0){padrao=false;for(var d2=1;d2<=N;d2++)pes[d2]=pes[d2]/tot;}
+  else{ // sem histórico: segunda a sábado iguais, domingo zero
+    var u=0;for(var d3=1;d3<=N;d3++){pes[d3]=new Date(ano,mes-1,d3,12).getDay()===0?0:1;u+=pes[d3];}
+    for(var d4=1;d4<=N;d4++)pes[d4]=pes[d4]/u;
+  }
+  var res={pesos:pes,padrao:padrao,refAno:ano-1,refMes:mes};
   AZUL.pesos[chave]=res;
   return res;
 }
-function metaSemanas(meta,pesos){
-  var out={},soma=0,i;
-  for(i=1;i<=3;i++){out[i]=Math.round(meta*pesos[i]);soma+=out[i];}
-  out[4]=Math.max(Math.round(meta)-soma,0);
-  return out;
-}
-function limitesSemana(mes,ano){
-  var ult=new Date(ano,mes,0).getDate();
-  return {1:[1,7],2:[8,14],3:[15,21],4:[22,ult]};
-}
+function pesoSemana(pw,w){var t=0;w.dias.forEach(function(d){t+=pw.pesos[d]||0;});return t;}
 // rows: vendas do mês (data_venda dd/mm/aaaa, valor). Devolve o card HTML.
 function htmlMetaSemanal(titulo,meta,rows,pw,mes,ano){
   if(!(meta>0))return '';
-  var ms=metaSemanas(meta,pw.pesos),lim=limitesSemana(mes,ano),hoje=new Date();
-  var vend={1:0,2:0,3:0,4:0};
+  var sem=pgSemanasMes(mes,ano),hoje=new Date();hoje.setHours(12,0,0,0);
+  var venDia={};
   rows.forEach(function(v){
     var p=String(v.data_venda||'').split('/');
     if(+p[1]!==mes||+p[2]!==ano)return;
-    vend[semBloco(+p[0])]+=parseFloat(v.valor)||0;
+    venDia[+p[0]]=(venDia[+p[0]]||0)+(parseFloat(v.valor)||0);
   });
   var hojeDia=(hoje.getFullYear()===ano&&hoje.getMonth()+1===mes)?hoje.getDate():((ano*12+mes)<(hoje.getFullYear()*12+hoje.getMonth()+1)?99:0);
+  var DS=['dom','seg','ter','qua','qui','sex','sáb'];
   var h='<div class="card" style="border-top:3px solid #00897B">'
     +'<div class="ct2"><i class="ti ti-calendar-week"></i>'+titulo+'</div>'
     +'<div style="font-size:11px;color:var(--t2);margin-bottom:8px">'
-    +(pw.padrao?'Sem histórico ainda: usando a divisão padrão (30% / 25% / 25% / 20%).':'Baseado nas vendas dos últimos '+pw.meses+(pw.meses===1?' mês':' meses')+'.')
+    +(pw.padrao?'Sem histórico do ano anterior: dias de segunda a sábado com o mesmo peso.':'Distribuição baseada nas vendas de '+MESES[pw.refMes-1]+'/'+pw.refAno+': cada dia e semana pesa o que vendeu no mesmo período do ano passado.')
     +'</div>';
+  if(hojeDia>=1&&hojeDia<=31&&pw.pesos[hojeDia]!==undefined&&hojeDia<=sem[sem.length-1].fim){
+    var mh=meta*pw.pesos[hojeDia],vh=venDia[hojeDia]||0;
+    h+='<div style="background:#E0F2F1;border-radius:10px;padding:10px;margin-bottom:10px;text-align:center">'
+      +'<div style="font-size:12px;color:var(--t2)">Meta de hoje ('+DS[hoje.getDay()]+' '+String(hojeDia).padStart(2,'0')+'/'+String(mes).padStart(2,'0')+') · '+(pw.pesos[hojeDia]*100).toFixed(1).replace('.',',')+'% do mês</div>'
+      +'<div style="font-size:clamp(18px,5.5vw,24px);font-weight:800;color:#00695C">'+fi(mh)+'</div>'
+      +'<div style="font-size:12px;color:var(--t2)">Vendido até agora: '+fi(vh)+(mh>0?' ('+Math.round(vh/mh*100)+'%)':'')+'</div></div>';
+  }
   var acM=0,acV=0;
-  for(var i=1;i<=4;i++){
-    var l=lim[i],pct=Math.round(pw.pesos[i]*100);
-    var passou=hojeDia>l[1],atual=hojeDia>=l[0]&&hojeDia<=l[1];
-    var perc=ms[i]>0?vend[i]/ms[i]*100:0;
+  sem.forEach(function(w,i){
+    var pS=pesoSemana(pw,w),mS2=meta*pS,vS=0,passou=hojeDia>w.fim,atual=hojeDia>=w.ini&&hojeDia<=w.fim;
+    w.dias.forEach(function(d){vS+=venDia[d]||0;});
+    var perc=mS2>0?vS/mS2*100:0;
     var cor=passou?(perc>=100?'#00695C':'#E24B4A'):atual?'#BA7517':'var(--t2)';
     var st=passou?(perc>=100?'✅ ':'')+Math.round(perc)+'%':atual?'em andamento':'—';
-    if(!(hojeDia>=l[0]))st='—';
-    if(l[0]<=hojeDia){acM+=ms[i];acV+=vend[i];}
-    h+='<div style="padding:8px 0;border-top:1px solid var(--bd)'+(atual?';background:#FFF8E1;margin:0 -8px;padding-left:8px;padding-right:8px;border-radius:8px':'')+'">'
+    w.dias.forEach(function(d){if(d<hojeDia||(passou)){acM+=meta*(pw.pesos[d]||0);acV+=venDia[d]||0;}});
+    h+='<details'+(atual?' open':'')+' style="padding:8px 0;border-top:1px solid var(--bd)'+(atual?';background:#FFF8E1;margin:0 -8px;padding-left:8px;padding-right:8px;border-radius:8px':'')+'">'
+      +'<summary style="list-style:none;cursor:pointer">'
       +'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
-      +'<div style="font-size:13px;font-weight:700">Semana '+i+' <span style="font-weight:400;font-size:11px;color:var(--t2)">(dias '+l[0]+' a '+l[1]+' · '+pct+'% do mês)</span></div>'
+      +'<div style="font-size:13px;font-weight:700">Semana '+(i+1)+' <span style="font-weight:400;font-size:11px;color:var(--t2)">(dias '+w.ini+' a '+w.fim+' · '+(pS*100).toFixed(1).replace('.',',')+'% do mês)</span></div>'
       +'<div style="font-size:12px;font-weight:700;color:'+cor+'">'+st+'</div></div>'
       +'<div style="display:flex;justify-content:space-between;font-size:12px;margin-top:3px">'
-      +'<span>Meta: <strong>'+fi(ms[i])+'</strong></span>'
-      +'<span style="color:var(--t2)">Vendido: '+fi(vend[i])+'</span></div>'
+      +'<span>Meta: <strong>'+fi(mS2)+'</strong> <span style="color:var(--t2)">▾ dias</span></span>'
+      +'<span style="color:var(--t2)">Vendido: '+fi(vS)+'</span></div>'
       +'<div class="pb" style="height:5px;margin-top:5px"><div class="pf" style="width:'+Math.min(perc,100)+'%;background:'+(perc>=100?'#00897B':atual?'#BA7517':'#E24B4A')+'"></div></div>'
-      +'</div>';
-  }
+      +'</summary><div style="margin-top:6px">';
+    w.dias.forEach(function(d){
+      var dt=new Date(ano,mes-1,d,12),md=meta*(pw.pesos[d]||0),vd=venDia[d]||0;
+      var pd=d<hojeDia||passou;
+      h+='<div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px dashed var(--bd)'+(d===hojeDia?';font-weight:700':'')+'">'
+        +'<span>'+DS[dt.getDay()]+' '+String(d).padStart(2,'0')+' <span style="color:var(--t2)">('+((pw.pesos[d]||0)*100).toFixed(1).replace('.',',')+'%)</span></span>'
+        +'<span>meta '+fi(md)+(pd||d===hojeDia?' · <span style="color:'+(vd>=md?'#00695C':'#E24B4A')+'">'+fi(vd)+'</span>':'')+'</span></div>';
+    });
+    h+='</div></details>';
+  });
   if(acM>0){
-    var d=acV-acM;
-    h+='<div style="margin-top:8px;font-size:12px;font-weight:600;color:'+(d>=0?'#00695C':'#E24B4A')+'">'
-      +(d>=0?'Você está '+fi(d)+' à frente do ritmo até hoje.':'Faltam '+fi(-d)+' para alcançar o ritmo até hoje.')+'</div>';
+    var dd=acV-acM;
+    h+='<div style="margin-top:8px;font-size:12px;font-weight:600;color:'+(dd>=0?'#00695C':'#E24B4A')+'">'
+      +(dd>=0?'Até ontem: '+fi(dd)+' à frente do ritmo.':'Até ontem: faltam '+fi(-dd)+' para alcançar o ritmo.')+'</div>';
   }
   return h+'</div>';
 }
-function linhaSemanas(meta,pw){
+function linhaSemanas(meta,pw,mes,ano){
   if(!(meta>0))return '';
-  var ms=metaSemanas(meta,pw.pesos);
-  return '<div style="font-size:11px;color:var(--t2);margin-top:5px">Por semana: S1 '+fi(ms[1])+' · S2 '+fi(ms[2])+' · S3 '+fi(ms[3])+' · S4 '+fi(ms[4])+'</div>';
+  var sem=pgSemanasMes(mes,ano);
+  return '<div style="font-size:11px;color:var(--t2);margin-top:5px">Por semana: '+sem.map(function(w,i){return 'S'+(i+1)+' '+fi(meta*pesoSemana(pw,w));}).join(' · ')+'</div>';
 }
 
 function azulRetentar(){
@@ -5113,7 +5131,7 @@ async function gGerente(){
     Promise.resolve([])
   ]);
 
-  const pwG=await azulPesosSemanais(mS,aS);
+  const pwG=await azulPesosDia(mS,aS);
   vendasEmp=vendas;
   const nomeFil=filRaw.length?filRaw[0].nome:'Filial';
   const vendasMes=vendas.filter(v=>{const p=v.data_venda.split('/');return+p[1]===mS&&+p[2]===aS});
@@ -5241,7 +5259,7 @@ async function gGerente(){
       +'</div>'
       +'<div class="pb"><div class="pf" style="width:'+Math.min(p2,100)+'%;background:'+pC(p2)+'"></div></div>'
       +(falta2>0&&dr>0?'<div style="font-size:11px;color:var(--td);margin-top:5px">Falta '+fi(falta2)+' · '+fi(nd)+'/dia útil</div>':'')
-      +linhaSemanas(meta,pwG)
+      +linhaSemanas(meta,pwG,mS,aS)
       +'</div>';
   });
 
@@ -5304,7 +5322,7 @@ async function fMetas(){
 
   // Distribuição da meta por semana do mês
   const metaPorSemana=distribuirMetaPorSemana(meta,mS,aS,pesosSemanais);
-  const pwV=await azulPesosSemanais(mS,aS);
+  const pwV=await azulPesosDia(mS,aS);
 
   // Alertas de datas especiais próximas
   const alertasDatas=datasEspeciaisProximas(mS,aS)
