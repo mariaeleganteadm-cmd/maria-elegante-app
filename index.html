@@ -1286,7 +1286,7 @@ function mktCarregar(){
   if(window._mktP) return window._mktP;
   window._mktP=new Promise(function(ok,no){
     var l=document.createElement('link');l.rel='stylesheet';l.href='/marketing/marketing.css?v=1';document.head.appendChild(l);
-    var sc=document.createElement('script');sc.src='/marketing/marketing.js?v=1';sc.onload=ok;
+    var sc=document.createElement('script');sc.src='/marketing/marketing.js?v=2';sc.onload=ok;
     sc.onerror=function(){window._mktP=null;no(new Error('marketing'));};
     document.head.appendChild(sc);
   });
@@ -1315,6 +1315,10 @@ function buildNav(tipo,modulo){
   document.getElementById('bn').innerHTML=botaoHome+(ns[tipo]||ns.vendedora).map(function(x){
     return '<button class="nb" id="n-'+x.id+'" onclick="navTo(this.dataset.id)" data-id="'+x.id+'"><i class="ti '+x.i+'"></i><span>'+x.l+'</span></button>';
   }).join('');
+}
+
+function btnVoltar(){
+  return '<button class="btn bsm" onclick="renderHome()" style="margin:4px 0 10px;min-height:44px;padding:0 16px;font-size:15px;font-weight:600"><i class="ti ti-arrow-left"></i> Voltar ao início</button>';
 }
 
 async function navTo(id){
@@ -1668,7 +1672,7 @@ async function gFinVendas(){
   var funcs=await gt('funcionarias','?select=azul_vendedor_codigo,nome'+eid());
   var nomes={};funcs.forEach(function(f){if(f.azul_vendedor_codigo)nomes[f.azul_vendedor_codigo]=f.nome;});
 
-  var barra='<div class="h1"><i class="ti ti-chart-line"></i> Financeiro · Vendas</div>'
+  var barra=btnVoltar()+'<div class="h1"><i class="ti ti-chart-line"></i> Financeiro · Vendas</div>'
     +'<div class="card" style="padding:12px;margin-bottom:12px">'
     +'<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">'
     +'<button class="btn bsm" onclick="finPreset(\'hoje\')">Hoje</button>'
@@ -3195,7 +3199,7 @@ async function gEquipe(){
   const fO=fils.map(f=>'<option value="'+f.id+'">'+f.nome+'</option>').join('');
 
   // cabeçalho
-  let h='<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;margin-top:4px">'
+  let h=btnVoltar()+'<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;margin-top:4px">'
     +'<span class="h1" style="margin:0">Equipe</span>'
     +'<button class="btn bp bsm" id="btn-cad" onclick="abrirCad()"><i class="ti ti-plus"></i> Nova funcionária</button>'
     +'</div>';
