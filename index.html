@@ -1361,7 +1361,7 @@ async function gPainel(){
     +'<div class="fi"><label>Loja</label><select id="pg-fil" onchange="pgAplicar()"><option value="">Todas as lojas</option>'
     +fils.map(function(f){return '<option value="'+f.id+'"'+(String(f.id)===String(PG.fil)?' selected':'')+'>'+f.nome+'</option>';}).join('')+'</select></div>'
     +'<div class="fi"><label>Comparar com</label><select id="pg-modo" onchange="pgAplicar()">'
-    +'<option value="data"'+(PG.modo==='data'?' selected':'')+'>Mesma data'
+    +'<option value="data"'+(PG.modo==='data'?' selected':'')+'>Mesma data</option>'
     +'<option value="sem"'+(PG.modo==='sem'?' selected':'')+'>Mesmo dia da semana</option></select></div>'
     +'</div></div>';
   var tit='<div class="h1"><i class="ti ti-layout-dashboard"></i> Painel gerencial</div>';
