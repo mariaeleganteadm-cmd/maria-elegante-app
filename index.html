@@ -1857,6 +1857,123 @@ function linhaSemanas(meta,pw,mes,ano){
   return '<div style="font-size:11px;color:var(--t2);margin-top:5px">Por semana: '+sem.map(function(w,i){return 'S'+(i+1)+' '+fi(meta*pesoSemana(pw,w));}).join(' · ')+'</div>';
 }
 
+// ═══ METAS BÔNUS (prêmio em R$ por bater X em vendas num dia/período) ═══
+function bnIso(br){var p=String(br).split('/');return p[2]+'-'+p[1]+'-'+p[0];}
+function bnBr(iso){var p=String(iso).slice(0,10).split('-');return p[2]+'/'+p[1];}
+// bonus: linhas de metas_bonus; vendasMes: vendas da pessoa (data_venda dd/mm/aaaa, valor)
+function bonusDaVendedora(bonus,vendasMes,mes,ano,filialId){
+  var hojeIso=isoD(new Date()),mIni=ano+'-'+String(mes).padStart(2,'0')+'-01',mFim=isoD(new Date(ano,mes,0));
+  var lista=[],ganho=0,possivel=0;
+  bonus.forEach(function(b){
+    if(!b.ativa)return;
+    if(b.perfis==='gerente')return;
+    if(b.filial_id&&filialId&&b.filial_id!==filialId)return;
+    var ini=String(b.data_ini).slice(0,10),fim=String(b.data_fim).slice(0,10);
+    if(fim<mIni||ini>mFim)return;
+    var vend=0;
+    vendasMes.forEach(function(x){var di=bnIso(x.data_venda);if(di>=ini&&di<=fim)vend+=parseFloat(x.valor)||0;});
+    var meta=Number(b.valor_meta),premio=Number(b.premio);
+    var st=vend>=meta?'ganhou':(hojeIso>fim?'perdeu':(hojeIso<ini?'futuro':'andamento'));
+    if(st==='ganhou')ganho+=premio;else if(st==='andamento'||st==='futuro')possivel+=premio;
+    lista.push({b:b,vend:vend,meta:meta,premio:premio,st:st,ini:ini,fim:fim});
+  });
+  return {lista:lista,ganho:ganho,possivel:possivel};
+}
+function htmlBonusVendedora(bd){
+  if(!bd.lista.length)return '';
+  var h='<div class="card" style="border-top:3px solid #F9A825">'
+    +'<div class="ct2" style="color:#7B5800"><i class="ti ti-gift"></i>Metas bônus</div>';
+  bd.lista.forEach(function(x){
+    var perc=Math.min(x.vend/x.meta*100,100);
+    var per=x.ini===x.fim?bnBr(x.ini):bnBr(x.ini)+' a '+bnBr(x.fim);
+    var cor=x.st==='ganhou'?'#00695C':x.st==='perdeu'?'#9E9E9E':'#E65100';
+    var msg=x.st==='ganhou'?'✅ Conquistado! +'+fm(x.premio):x.st==='perdeu'?'Período encerrado':x.st==='futuro'?'Começa em '+bnBr(x.ini):'Faltam '+fi(x.meta-x.vend);
+    h+='<div style="padding:10px 0;border-top:1px solid var(--bd)">'
+      +'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
+      +'<div style="font-size:14px;font-weight:700">'+esc2(x.b.nome)+' <span style="font-weight:400;font-size:11px;color:var(--t2)">('+per+')</span></div>'
+      +'<div style="font-size:15px;font-weight:800;color:'+cor+'">🎁 '+fm(x.premio)+'</div></div>'
+      +'<div style="font-size:12px;color:var(--t2);margin-top:2px">Venda '+fi(x.meta)+' no período · você vendeu '+fi(x.vend)+'</div>'
+      +'<div class="pb" style="height:7px;margin-top:6px"><div class="pf" style="width:'+perc+'%;background:'+(x.st==='ganhou'?'#00897B':'#F9A825')+'"></div></div>'
+      +'<div style="font-size:12px;font-weight:700;color:'+cor+';margin-top:4px">'+msg+'</div></div>';
+  });
+  return h+'</div>';
+}
+function esc2(t){return String(t==null?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+// Total que ela ganha no mês: comissão + bônus; e quanto pode chegar a ganhar
+function htmlTotalGanhoMes(meta,v,bd){
+  if(!(meta>0))return '';
+  var p=v/meta*100,comAtual=cC(meta,v),total=comAtual+bd.ganho;
+  var com100=cC(meta,meta),maximo=com100+bd.ganho+bd.possivel;
+  var prox=FAIXAS.find(function(x){return x.de>p&&x.pct>0;});
+  var h='<div class="card" style="border-top:3px solid #E65100;background:linear-gradient(135deg,#FFF8E1,#FFFDE7)">'
+    +'<div style="font-size:11px;color:#7B5800;font-weight:700;text-transform:uppercase;letter-spacing:.5px;text-align:center">💰 Quanto você ganha no mês</div>'
+    +'<div style="text-align:center;font-size:clamp(28px,9vw,38px);font-weight:800;color:#E65100;margin-top:2px">'+fm(total)+'</div>'
+    +'<div style="text-align:center;font-size:12px;color:#7B5800">Comissão '+fm(comAtual)+(bd.ganho>0?' + bônus '+fm(bd.ganho):'')+' · até agora</div>';
+  if(prox){
+    var comProx=cC(meta,meta*prox.de/100);
+    h+='<div style="background:#fff;border-radius:10px;padding:10px;margin-top:10px;font-size:13px;color:#5D4037;text-align:center">'
+      +'Se você parar em <strong>'+p.toFixed(0)+'%</strong> da meta, a comissão fica em <strong>'+fm(comAtual)+'</strong>. '
+      +'Chegando a <strong>'+prox.de+'%</strong>, ela sobe para <strong style="color:#00695C">'+fm(comProx)+'</strong> '
+      +'<span style="color:#00695C;font-weight:700">(+'+fm(comProx-comAtual)+')</span> — a faixa nova vale para todas as vendas do mês.</div>';
+  }
+  h+='<div style="margin-top:10px;font-size:13px;color:#7B5800;text-align:center">Batendo a meta'+(bd.possivel>0?' e todos os bônus':'')+': <strong style="font-size:16px;color:#E65100">'+fm(maximo)+'</strong>'
+    +(bd.possivel>0?'<div style="font-size:11px">comissão '+fm(com100)+' + bônus '+fm(bd.ganho+bd.possivel)+'</div>':'')+'</div></div>';
+  return h;
+}
+// ── Gestor: cadastro de metas bônus ──
+async function htmlBonusGestor(fils){
+  var lista=await gt('metas_bonus','?select=*'+eid()+'&order=data_ini.desc');
+  if(!Array.isArray(lista))lista=[];
+  var nomeFil={};fils.forEach(function(f){nomeFil[f.id]=f.nome;});
+  var h='<div class="card" style="border-top:3px solid #F9A825"><div class="ct2" style="color:#7B5800"><i class="ti ti-gift"></i>Metas bônus</div>'
+    +'<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Prêmio em dinheiro para quem vender um valor num dia ou período. Aparece para as vendedoras e entra no total que elas ganham no mês.</div>';
+  if(!lista.length)h+='<div class="em" style="margin-bottom:8px">Nenhuma meta bônus cadastrada.</div>';
+  lista.forEach(function(b){
+    var per=String(b.data_ini).slice(0,10)===String(b.data_fim).slice(0,10)?bnBr(b.data_ini):bnBr(b.data_ini)+' a '+bnBr(b.data_fim);
+    h+='<div style="padding:10px 0;border-top:1px solid var(--bd);'+(b.ativa?'':'opacity:.55')+'">'
+      +'<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><strong style="font-size:14px">'+esc2(b.nome)+'</strong><strong style="color:#E65100">🎁 '+fm(b.premio)+'</strong></div>'
+      +'<div style="font-size:12px;color:var(--t2)">'+per+' · vender '+fi(b.valor_meta)+' · '+(b.filial_id?esc2(nomeFil[b.filial_id]||'loja'):'todas as lojas')+(b.ativa?'':' · desativada')+'</div>'
+      +'<div style="display:flex;gap:6px;margin-top:6px">'
+      +'<button class="btn bsm" onclick="bonusAtivar('+b.id+','+(b.ativa?'false':'true')+')">'+(b.ativa?'Desativar':'Reativar')+'</button>'
+      +'<button class="btn bsm" style="color:#E24B4A" onclick="bonusExcluir('+b.id+')">Excluir</button></div></div>';
+  });
+  h+='<div style="border-top:1px solid var(--bd);margin-top:6px;padding-top:10px;font-size:13px;font-weight:700">Nova meta bônus</div>'
+    +'<div class="fi"><label>Nome</label><input type="text" id="bn-nome" placeholder="Ex.: Sábado de Natal"></div>'
+    +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'
+    +'<div class="fi"><label>De</label><input type="date" id="bn-ini"></div>'
+    +'<div class="fi"><label>Até</label><input type="date" id="bn-fim"></div>'
+    +'<div class="fi"><label>Vender (R$)</label><input type="text" inputmode="numeric" id="bn-meta" placeholder="R$ 0,00" onkeydown="return metaKey(event)" oninput="maskMeta(this)"></div>'
+    +'<div class="fi"><label>Prêmio (R$)</label><input type="text" inputmode="numeric" id="bn-premio" placeholder="R$ 0,00" onkeydown="return metaKey(event)" oninput="maskMeta(this)"></div></div>'
+    +'<div class="fi"><label>Loja</label><select id="bn-fil"><option value="">Todas as lojas</option>'
+    +fils.map(function(f){return '<option value="'+f.id+'">'+esc2(f.nome)+'</option>';}).join('')+'</select></div>'
+    +'<div id="bn-msg" style="font-size:12px;min-height:16px;margin:4px 0"></div>'
+    +'<button class="btn bp" style="width:100%;justify-content:center;min-height:44px" onclick="bonusCriar()"><i class="ti ti-plus"></i> Criar meta bônus</button></div>';
+  return h;
+}
+async function bonusCriar(){
+  var nome=document.getElementById('bn-nome').value.trim(),ini=document.getElementById('bn-ini').value,fim=document.getElementById('bn-fim').value;
+  var meta=parseMeta(document.getElementById('bn-meta').value),premio=parseMeta(document.getElementById('bn-premio').value);
+  var fil=document.getElementById('bn-fil').value,msg=document.getElementById('bn-msg');
+  function erro(t){msg.textContent='❌ '+t;msg.style.color='#E24B4A';}
+  if(!nome)return erro('Dê um nome para a meta bônus.');
+  if(!ini||!fim)return erro('Escolha o dia inicial e o final (para um dia só, use a mesma data).');
+  if(fim<ini)return erro('A data final não pode ser antes da inicial.');
+  if(!(meta>0))return erro('Informe quanto precisa vender.');
+  if(!(premio>0))return erro('Informe o valor do prêmio.');
+  msg.textContent='Salvando...';msg.style.color='var(--t2)';
+  try{
+    var r=await pt('metas_bonus',{empresa_id:EMP?EMP.id:null,nome:nome,data_ini:ini,data_fim:fim,valor_meta:meta,premio:premio,filial_id:fil?parseInt(fil,10):null,perfis:'vendedora',ativa:true});
+    if(!Array.isArray(r)||!r.length)return erro('Não foi possível salvar. Tente de novo.');
+    gMetaMes();
+  }catch(e){console.error(e);erro('Não foi possível salvar. Tente de novo.');}
+}
+async function bonusAtivar(id,ativa){try{await pk('metas_bonus','?id=eq.'+id,{ativa:ativa});}catch(e){console.error(e);}gMetaMes();}
+async function bonusExcluir(id){
+  if(!confirm('Excluir esta meta bônus?'))return;
+  try{await dl('metas_bonus','?id=eq.'+id);}catch(e){console.error(e);}
+  gMetaMes();
+}
+
 function azulRetentar(){
   AZUL.pausado=false;AZUL.cache={};
   navTo(window.NAV_ATUAL||'g-metas');
@@ -5503,6 +5620,12 @@ async function fMetas(){
     +'</div></div>';
 
   // ── META POR SEMANA ──
+  let bonusRows=[];
+  try{bonusRows=await gt('metas_bonus','?ativa=eq.true'+eid()+'&select=*&order=data_ini');}catch(e){console.error('Bônus:',e);}
+  if(!Array.isArray(bonusRows))bonusRows=[];
+  const bd=bonusDaVendedora(bonusRows,vendasMes,mS,aS,f.filial_id);
+  h+=htmlTotalGanhoMes(meta,v,bd);
+  h+=htmlBonusVendedora(bd);
   h+=htmlMetaSemanal('Sua meta por semana',meta,vendasMes,pwV,mS,aS,{atual:cC(meta,v)});
 
   // ── CARD ESTÍMULO COMISSÃO (todas as faixas) ──
@@ -5772,6 +5895,7 @@ async function gMetaMes(){
   if(!temAlguem){
     h+='<div class="card"><div class="em">Nenhuma funcionária cadastrada. Cadastre no módulo Equipe.</div></div>';
   }
+  try{h+=await htmlBonusGestor(fils);}catch(e){console.error('Bônus:',e);}
   document.getElementById('ct').innerHTML=h;
 }
 
