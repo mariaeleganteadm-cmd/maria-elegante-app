@@ -1866,7 +1866,6 @@ function bonusDaVendedora(bonus,vendasMes,mes,ano,filialId){
   var lista=[],ganho=0,possivel=0;
   bonus.forEach(function(b){
     if(!b.ativa)return;
-    if(b.perfis==='gerente')return;
     if(b.filial_id&&filialId&&b.filial_id!==filialId)return;
     var ini=String(b.data_ini).slice(0,10),fim=String(b.data_fim).slice(0,10);
     if(fim<mIni||ini>mFim)return;
@@ -5258,12 +5257,19 @@ async function gGerente(){
   ]);
 
   const pwG=await azulPesosDia(mS,aS);
+  let bonusRows=[];
+  try{bonusRows=await gt('metas_bonus','?ativa=eq.true'+eid()+'&select=*&order=data_ini');}catch(e){console.error('Bônus:',e);}
+  if(!Array.isArray(bonusRows))bonusRows=[];
   vendasEmp=vendas;
   const nomeFil=filRaw.length?filRaw[0].nome:'Filial';
   const vendasMes=vendas.filter(v=>{const p=v.data_venda.split('/');return+p[1]===mS&&+p[2]===aS});
   const tot={};vendasMes.forEach(v=>{tot[v.func_id]=(tot[v.func_id]||0)+parseFloat(v.valor)});
   const mm={};metas.forEach(m=>mm[m.func_id]=parseFloat(m.valor));
   const dr=dR(mS,aS),dp=dP(mS,aS),dt2=dT(mS,aS);
+  // bônus de cada pessoa da loja (a gerente participa como vendedora)
+  const bdPor={};
+  funcs.forEach(function(fx){bdPor[fx.id]=bonusDaVendedora(bonusRows,vendasMes.filter(function(v){return v.func_id===fx.id;}),mS,aS,f.filial_id);});
+  const bdMinha=bdPor[f.id]||bonusDaVendedora(bonusRows,vendasMes.filter(function(v){return v.func_id===f.id;}),mS,aS,f.filial_id);
 
   // Padrão de vendas por dia da semana (toda empresa)
   const pesoSem={1:0,2:0,3:0,4:0,5:0,6:0};
@@ -5345,6 +5351,15 @@ async function gGerente(){
     }).join('')
     +'</div>';
 
+  // ── VOCÊ COMO VENDEDORA: ganho no mês, bônus e metas por semana ──
+  const minhaMeta=mm[f.id]||0,minhasVendas=tot[f.id]||0;
+  if(minhaMeta>0||bdMinha.lista.length){
+    h+='<div class="h1" style="margin-top:4px">Você como vendedora</div>'
+      +htmlTotalGanhoMes(minhaMeta,minhasVendas,bdMinha)
+      +htmlBonusVendedora(bdMinha)
+      +htmlMetaSemanal('Sua meta por semana',minhaMeta,vendasMes.filter(function(v){return v.func_id===f.id;}),pwG,mS,aS,{atual:cC(minhaMeta,minhasVendas)});
+  }
+
   // ── META GERAL DO MÊS ──
   h+='<div class="card" style="border-top:3px solid var(--td)">'
     +'<div style="font-size:13px;font-weight:600;color:var(--t2);margin-bottom:10px;text-transform:uppercase;letter-spacing:.5px">Meta geral — '+nM(mS,aS)+'</div>'
@@ -5356,7 +5371,8 @@ async function gGerente(){
     +'<div class="g3" style="margin-top:12px">'
     +'<div class="mx"><label>Total vendido</label><div class="v">'+fi(tV)+'</div></div>'
     +'<div class="mx"><label>Soma das metas</label><div class="v">'+fi(tM)+'</div><div class="s">'+funcs.length+' func.</div></div>'
-    +'<div class="mx"><label>Comissão est.</label><div class="v" style="color:var(--td)">'+fm(funcs.reduce((s,f)=>s+cC(mm[f.id]||0,tot[f.id]||0),0))+'</div></div>'
+    +'<div class="mx"><label>Comissão est.</label><div class="v" style="color:var(--td)">'+fm(funcs.reduce((s,f)=>s+cC(mm[f.id]||0,tot[f.id]||0),0))+'</div>'
+    +(funcs.reduce((s,fx)=>s+bdPor[fx.id].ganho,0)>0?'<div class="s">+ bônus '+fm(funcs.reduce((s,fx)=>s+bdPor[fx.id].ganho,0))+'</div>':'')+'</div>'
     +'</div></div>';
 
   // ── META POR SEMANA (loja) ──
@@ -5385,6 +5401,13 @@ async function gGerente(){
       +'</div>'
       +'<div class="pb"><div class="pf" style="width:'+Math.min(p2,100)+'%;background:'+pC(p2)+'"></div></div>'
       +(falta2>0&&dr>0?'<div style="font-size:11px;color:var(--td);margin-top:5px">Falta '+fi(falta2)+' · '+fi(nd)+'/dia útil</div>':'')
+      +(function(){
+        const bdx=bdPor[func.id],comx=cC(meta,v2);
+        return '<div style="margin-top:8px;padding:8px 10px;background:#FFF8E1;border-radius:10px;font-size:12px;color:#7B5800">'
+          +'<div style="display:flex;justify-content:space-between;gap:8px"><span>💰 Comissão ('+gF(p2).pct+'%)</span><strong>'+fm(comx)+'</strong></div>'
+          +(bdx.lista.length?'<div style="display:flex;justify-content:space-between;gap:8px;margin-top:2px"><span>🎁 Bônus conquistados'+(bdx.possivel>0?' <span style="font-size:11px">(+'+fm(bdx.possivel)+' possíveis)</span>':'')+'</span><strong>'+fm(bdx.ganho)+'</strong></div>':'')
+          +'<div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;padding-top:4px;border-top:1px dashed #F9A825;font-size:13px"><span>Total no mês</span><strong style="color:#E65100">'+fm(comx+bdx.ganho)+'</strong></div></div>';
+      })()
       +linhaSemanas(meta,pwG,mS,aS)
       +'</div>';
   });
