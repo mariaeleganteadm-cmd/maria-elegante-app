@@ -12,10 +12,10 @@ var db;
 function reset() {
   db = {
     holerites: [
-      { id: 1, empresa_id: 7, func_id: 5, mes: 11, ano: 2026, status: 'enviado', arquivo_path: P1, paginas: [1] },
-      { id: 2, empresa_id: 7, func_id: 6, mes: 11, ano: 2026, status: 'enviado', arquivo_path: P2, paginas: [2] },
-      { id: 3, empresa_id: 7, func_id: 5, mes: 10, ano: 2026, status: 'pendente', arquivo_path: P3, paginas: [3] },
-      { id: 4, empresa_id: 7, func_id: 5, mes: 9, ano: 2026, status: 'assinado', arquivo_path: null, paginas: null }
+      { id: 1, empresa_id: 7, func_id: 5, mes: 11, ano: 2026, tipo: 'mensal', status: 'enviado', arquivo_path: P1, paginas: [1] },
+      { id: 2, empresa_id: 7, func_id: 6, mes: 11, ano: 2026, tipo: 'mensal', status: 'enviado', arquivo_path: P2, paginas: [2] },
+      { id: 3, empresa_id: 7, func_id: 5, mes: 10, ano: 2026, tipo: 'mensal', status: 'pendente', arquivo_path: P3, paginas: [3] },
+      { id: 4, empresa_id: 7, func_id: 5, mes: 9, ano: 2026, tipo: 'mensal', status: 'assinado', arquivo_path: null, paginas: null }
     ],
     nomes: [{ func_id: 5, nome_norm: 'EDNA FERREIRA' }],
     funcsEmpresa: [5, 6, 8],
@@ -56,9 +56,9 @@ global.fetch = async function (url, opt) {
         var ps = q[1].split(',');
         return J(200, db.holerites.filter(function (h) { return ps.indexOf(h.arquivo_path) >= 0; }).map(function (h) { return { arquivo_path: h.arquivo_path }; }));
       }
-      if ((q = /holerites\?mes=eq\.(\d+)&ano=eq\.(\d+)&func_id=in\.\(([\d,]+)\)/.exec(url))) {
-        var ids = q[3].split(',').map(Number);
-        return J(200, db.holerites.filter(function (h) { return h.mes === +q[1] && h.ano === +q[2] && ids.indexOf(h.func_id) >= 0; }));
+      if ((q = /holerites\?mes=eq\.(\d+)&ano=eq\.(\d+)&tipo=eq\.([a-z0-9_]+)&func_id=in\.\(([\d,]+)\)/.exec(url))) {
+        var ids = q[4].split(',').map(Number);
+        return J(200, db.holerites.filter(function (h) { return h.mes === +q[1] && h.ano === +q[2] && (h.tipo || 'mensal') === q[3] && ids.indexOf(h.func_id) >= 0; }));
       }
       if (url.indexOf('holerites?select=') > 0) return J(200, db.holerites);
       return J(200, []);
@@ -145,10 +145,10 @@ function como(p, id) { perfil = p; funcId = id; }
   ok('vendedora não lista', (await call({ acao: 'listar' })).statusCode === 403);
   ok('vendedora não vê os nomes aprendidos', (await call({ acao: 'nomes' })).statusCode === 403);
   ok('vendedora não prepara upload', (await call({ acao: 'preparar_arquivo' })).statusCode === 403);
-  ok('vendedora não importa', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [] })).statusCode === 403);
+  ok('vendedora não importa', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [] })).statusCode === 403);
   ok('vendedora não descarta arquivos', (await call({ acao: 'descartar', paths: [P1] })).statusCode === 403);
   como('gerente', 8);
-  ok('gerente não importa', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [] })).statusCode === 403);
+  ok('gerente não importa', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [] })).statusCode === 403);
   como('gestor', 3);
   r = await call({ acao: 'listar' });
   ok('gestora lista com tem_arquivo e páginas, sem caminho', r.statusCode === 200 && r.j.holerites.every(function (x) { return !('arquivo_path' in x) && 'tem_arquivo' in x; }) && r.j.holerites[0].paginas.join() === '1');
@@ -157,19 +157,43 @@ function como(p, id) { perfil = p; funcId = id; }
   r = await call({ acao: 'preparar_arquivo' });
   ok('preparar: caminho da própria empresa, em formato fixo, e endereço de envio completo', r.statusCode === 200 && /^7\/[0-9a-f-]{36}\.pdf$/.test(r.j.path) && r.j.upload_url.indexOf('http://sb.test/storage/v1/object/upload/sign/') === 0, r.j);
 
+  // ── tipo: 13º adiantamento e folha mensal do MESMO mês convivem (não se substituem) ──
+  reset(); como('gestor', 3);
+  var T1 = '7/11111111-1111-4111-8111-111111111111.pdf'; db.storage[T1] = true;
+  r = await call({ acao: 'importar', tipo: '13_adiantamento', mes: 11, ano: 2026, pdf_nome: 'ad13.pdf', itens: [{ func_id: 5, nome_pdf: 'EDNA FERREIRA', codigo: '2', paginas: [1], arquivo_path: T1 }] });
+  ok('tipo: importar 13º adiantamento no mesmo mês de um mensal existente cria outro holerite', r.statusCode === 200 && db.holerites.filter(function (x) { return x.func_id === 5 && x.mes === 11 && x.ano === 2026; }).length === 2, db.holerites);
+  ok('tipo: o holerite mensal assinado do mês NÃO foi mexido', db.holerites[0].tipo === 'mensal' && db.holerites[0].arquivo_path === P1 && db.holerites[0].status === 'enviado', db.holerites[0]);
+  ok('tipo: o novo ficou com o tipo certo e pendente', db.holerites.some(function (x) { return x.arquivo_path === T1 && x.tipo === '13_adiantamento' && x.status === 'pendente'; }));
+  var T2 = '7/22222222-2222-4222-8222-222222222222.pdf'; db.storage[T2] = true;
+  r = await call({ acao: 'importar', tipo: '13_adiantamento', mes: 11, ano: 2026, pdf_nome: 'ad13b.pdf', itens: [{ func_id: 5, nome_pdf: 'EDNA FERREIRA', codigo: '2', paginas: [1], arquivo_path: T2 }] });
+  ok('tipo: reenviar o MESMO tipo substitui só o do mesmo tipo', r.statusCode === 200 && db.holerites.filter(function (x) { return x.func_id === 5 && x.mes === 11 && x.tipo === '13_adiantamento'; }).length === 1 && db.holerites[0].arquivo_path === P1, db.holerites);
+  ok('tipo: código da contabilidade salvo junto do nome aprendido', db.nomesGravados.some(function (b) { return b.codigo === '2' && b.nome_norm === 'EDNA FERREIRA'; }), db.nomesGravados);
+  var T3 = '7/33333333-3333-4333-8333-333333333333.pdf'; db.storage[T3] = true;
+  r = await call({ acao: 'importar', tipo: 'inventado', mes: 11, ano: 2026, itens: [{ func_id: 5, nome_pdf: 'EDNA FERREIRA', paginas: [1], arquivo_path: T3 }] });
+  ok('tipo inválido → 400', r.statusCode === 400, r);
+  r = await call({ acao: 'importar', mes: 11, ano: 2026, itens: [{ func_id: 5, nome_pdf: 'EDNA FERREIRA', paginas: [1], arquivo_path: T3 }] });
+  ok('sem tipo → 400', r.statusCode === 400, r);
+  r = await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [{ func_id: 5, nome_pdf: 'EDNA FERREIRA', codigo: "1'; drop", paginas: [1], arquivo_path: T3 }] });
+  ok('código estranho não é gravado (vira null)', db.nomesGravados.some(function (b) { return b.codigo === null; }) && !db.nomesGravados.some(function (b) { return /drop/.test(String(b.codigo)); }), db.nomesGravados);
+  r = await call({ acao: 'listar' });
+  ok('listar devolve o tipo', r.statusCode === 200 && r.j.holerites.every(function (x) { return typeof x.tipo === 'string'; }));
+  como('vendedora', 5); r = await call({ acao: 'meus' });
+  ok('meus devolve o tipo', r.statusCode === 200 && r.j.holerites.every(function (x) { return typeof x.tipo === 'string'; }), r.j);
+  como('gestor', 3);
+
   // ── importar (formato novo) ──
   reset(); como('gestor', 3);
   var item = function (f, p, path, nome) { return { func_id: f, nome_pdf: nome || 'NOME COMPLETO ' + f, paginas: p, arquivo_path: path }; };
-  ok('importar sem itens: 400', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [] })).statusCode === 400);
-  ok('importar: mês inválido', (await call({ acao: 'importar', mes: 13, ano: 2026, itens: [item(6, [1], P4)] })).statusCode === 400);
-  ok('importar: caminho de OUTRA empresa recusado', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(6, [1], '8/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.pdf')] })).statusCode === 400);
-  ok('importar: caminho forjado recusado', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(6, [1], '7/../../x.pdf')] })).statusCode === 400);
-  ok('importar: a mesma funcionária duas vezes recusada', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(6, [1], P4), item(6, [2], P3)] })).statusCode === 400);
-  ok('importar: o mesmo arquivo para duas funcionárias recusado', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(6, [1], P4), item(8, [2], P4)] })).statusCode === 400);
-  ok('importar: funcionária de fora da empresa recusada', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(77, [1], P4)] })).statusCode === 400);
-  ok('importar: páginas inválidas recusadas', (await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(6, [0], P4)] })).statusCode === 400);
+  ok('importar sem itens: 400', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [] })).statusCode === 400);
+  ok('importar: mês inválido', (await call({ acao: 'importar', tipo: 'mensal', mes: 13, ano: 2026, itens: [item(6, [1], P4)] })).statusCode === 400);
+  ok('importar: caminho de OUTRA empresa recusado', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [item(6, [1], '8/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.pdf')] })).statusCode === 400);
+  ok('importar: caminho forjado recusado', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [item(6, [1], '7/../../x.pdf')] })).statusCode === 400);
+  ok('importar: a mesma funcionária duas vezes recusada', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [item(6, [1], P4), item(6, [2], P3)] })).statusCode === 400);
+  ok('importar: o mesmo arquivo para duas funcionárias recusado', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [item(6, [1], P4), item(8, [2], P4)] })).statusCode === 400);
+  ok('importar: funcionária de fora da empresa recusada', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [item(77, [1], P4)] })).statusCode === 400);
+  ok('importar: páginas inválidas recusadas', (await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [item(6, [0], P4)] })).statusCode === 400);
   delete db.storage[P4];
-  r = await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(6, [1], P4)] });
+  r = await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [item(6, [1], P4)] });
   ok('importar: arquivo que não chegou ao armazenamento recusado', r.statusCode === 400 && r.j.codigo === 'ARQUIVO_NAO_ENVIADO');
   ok('…e nada foi criado', db.lotes === 0);
   db.storage[P4] = true;
@@ -179,10 +203,10 @@ function como(p, id) { perfil = p; funcId = id; }
   // A4: o existente estava assinado; ao substituir, a assinatura e a data de envio são apagadas
   db.holerites[0].status = 'assinado'; db.holerites[0].assinado_em = '2026-11-20T10:00:00Z'; db.holerites[0].enviado_em = '2026-11-19T10:00:00Z';
   // A5: arquivo que já pertence a outro holerite (P1 é da Edna) não pode ser ligado a outra pessoa
-  r = await call({ acao: 'importar', mes: 11, ano: 2026, itens: [item(8, [1], P1)] });
+  r = await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, itens: [item(8, [1], P1)] });
   ok('importar: arquivo já ligado a outro holerite recusado (ARQUIVO_EM_USO)', r.statusCode === 400 && r.j.codigo === 'ARQUIVO_EM_USO', r);
   ok('…e nenhum lote foi criado', db.lotes === 0);
-  r = await call({ acao: 'importar', mes: 11, ano: 2026, pdf_nome: 'x.pdf', itens: [item(5, [1], P4, 'Edna Ferreira da Silva de ANDRADE'), item(8, [2], P5, 'Naiára  Maria dos Santos')] });
+  r = await call({ acao: 'importar', tipo: 'mensal', mes: 11, ano: 2026, pdf_nome: 'x.pdf', itens: [item(5, [1], P4, 'Edna Ferreira da Silva de ANDRADE'), item(8, [2], P5, 'Naiára  Maria dos Santos')] });
   ok('importar novo formato: 200', r.statusCode === 200 && r.j.total === 2, r);
   ok('importar: o existente recebeu o NOVO arquivo e as páginas, e voltou a pendente', db.holerites[0].arquivo_path === P4 && db.holerites[0].paginas.join() === '1' && db.holerites[0].status === 'pendente', db.holerites[0]);
   ok('importar: substituir apaga assinatura e data de envio do anterior', db.holerites[0].assinado_em === null && db.holerites[0].enviado_em === null, db.holerites[0]);
@@ -191,12 +215,12 @@ function como(p, id) { perfil = p; funcId = id; }
   ok('importar: aprende os nomes do PDF já normalizados (sem acento, sem espaço duplo)', db.nomesGravados.length === 2 && db.nomesGravados[0].nome_norm === 'EDNA FERREIRA DA SILVA DE ANDRADE' && db.nomesGravados[1].nome_norm === 'NAIARA MARIA DOS SANTOS' && db.nomesGravados[1].func_id === 8, db.nomesGravados);
   ok('importar: nome de uma palavra só não é aprendido', (function () { db.nomesGravados = []; return true; })());
   var P6 = '7/ffffffff-ffff-4fff-8fff-ffffffffffff.pdf'; db.storage[P6] = true;
-  r = await call({ acao: 'importar', mes: 12, ano: 2026, itens: [item(6, [1], P6, 'Maria')] });
+  r = await call({ acao: 'importar', tipo: 'mensal', mes: 12, ano: 2026, itens: [item(6, [1], P6, 'Maria')] });
   ok('importar: nome com 1 palavra não vai para o mapa', r.statusCode === 200 && db.nomesGravados.length === 0, db.nomesGravados);
 
   // ── formato antigo (sem arquivo) não é mais aceito ──
   reset();
-  r = await call({ acao: 'importar', mes: 8, ano: 2026, pdf_nome: 'v.pdf', func_ids: [6, 8] });
+  r = await call({ acao: 'importar', tipo: 'mensal', mes: 8, ano: 2026, pdf_nome: 'v.pdf', func_ids: [6, 8] });
   ok('formato antigo (func_ids): recusado e nada criado', r.statusCode === 400 && db.lotes === 0, r);
 
   // ── descartar ──

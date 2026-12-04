@@ -11,9 +11,9 @@
 //   nomes    -> gestor: nomes do PDF já conhecidos (nome do PDF -> funcionária)
 //   preparar_arquivo -> gestor: reserva o lugar do PDF de UMA funcionária e devolve o endereço de envio
 //   importar -> gestor: cria o lote e os holerites
-//                { mes, ano, pdf_nome, itens:[{ func_id, nome_pdf, paginas[], arquivo_path }] }  (PDF separado por pessoa)
+//                { mes, ano, tipo, pdf_nome, itens:[{ func_id, nome_pdf, codigo, paginas[], arquivo_path }] }  (PDF separado por pessoa)
 //   descartar-> gestor: apaga arquivos enviados que não chegaram a ser usados { paths[] }
-//   marcar   -> gestor: { id, status } ou { todos:true, mes, ano } (pendente -> enviado)
+//   marcar   -> gestor: { id, status } ou { todos:true, mes, ano, tipo? } (pendente -> enviado)
 //
 // O PDF de cada pessoa fica no bucket PRIVADO `holerites-privados` (sem políticas: só a chave de
 // serviço acessa). A funcionária nunca recebe o caminho: pede `baixar`, o servidor confere que o
@@ -26,6 +26,8 @@
 
 var crypto = require('crypto');
 var BUCKET = 'holerites-privados';
+// Tipos de holerite: a chave de um holerite é funcionária + mês + ano + TIPO (13º adiantamento não substitui a folha mensal).
+var TIPOS = ['mensal', '13_adiantamento', '13_salario', 'ferias', 'rescisao'];
 
 function resp(status, obj) {
   return { statusCode: status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body: JSON.stringify(obj) };
@@ -90,7 +92,7 @@ exports.handler = async function (event) {
   try {
     // ── funcionária: só os próprios, e só os que a gestora já compartilhou ──
     if (acao === 'meus') {
-      var rm = await rest('GET', 'holerites?func_id=eq.' + quem.id + '&status=in.(enviado,assinado)&select=id,mes,ano,status,assinado_em,arquivo_path&order=ano.desc,mes.desc');
+      var rm = await rest('GET', 'holerites?func_id=eq.' + quem.id + '&status=in.(enviado,assinado)&select=id,mes,ano,tipo,status,assinado_em,arquivo_path&order=ano.desc,mes.desc');
       if (!rm.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível carregar.' });
       return resp(200, { holerites: rm.j.map(semCaminho) });
     }
@@ -126,8 +128,8 @@ exports.handler = async function (event) {
     if (acao === 'listar') {
       var n1 = exigirAdmin(); if (n1) return n1;
       var rl = await Promise.all([
-        rest('GET', 'holerites?select=id,func_id,mes,ano,status,enviado_em,assinado_em,lote_id,arquivo_path,paginas' + eq + '&order=created_at.desc'),
-        rest('GET', 'holerite_lotes?select=id,mes,ano,pdf_nome,total_encontrados,status,created_at' + eq + '&order=created_at.desc&limit=5')
+        rest('GET', 'holerites?select=id,func_id,mes,ano,tipo,status,enviado_em,assinado_em,lote_id,arquivo_path,paginas' + eq + '&order=created_at.desc'),
+        rest('GET', 'holerite_lotes?select=id,mes,ano,tipo,pdf_nome,total_encontrados,status,created_at' + eq + '&order=created_at.desc&limit=5')
       ]);
       if (!rl[0].ok || !rl[1].ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível carregar.' });
       return resp(200, { holerites: rl[0].j.map(semCaminho), lotes: rl[1].j });
@@ -136,7 +138,7 @@ exports.handler = async function (event) {
     // nomes do PDF que a gestora já confirmou antes (nome do PDF -> funcionária)
     if (acao === 'nomes') {
       var nN = exigirAdmin(); if (nN) return nN;
-      var rno = await rest('GET', 'holerite_nomes?select=func_id,nome_norm' + eq);
+      var rno = await rest('GET', 'holerite_nomes?select=func_id,nome_norm,codigo' + eq);
       if (!rno.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível carregar.' });
       return resp(200, { nomes: rno.j });
     }
@@ -172,6 +174,8 @@ exports.handler = async function (event) {
       var n2 = exigirAdmin(); if (n2) return n2;
       var mes = inteiro(corpo.mes, 1, 12), ano = inteiro(corpo.ano, 2024, 2100);
       var pdfNome = String(corpo.pdf_nome || '').slice(0, 200);
+      var tipo = TIPOS.indexOf(corpo.tipo) >= 0 ? corpo.tipo : '';
+      if (!tipo) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Tipo de holerite inválido.' });
 
       // ── formato novo: um PDF separado por pessoa, já conferido pela gestora ──
       if (Array.isArray(corpo.itens)) {
@@ -203,11 +207,11 @@ exports.handler = async function (event) {
         if (!rusa.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível conferir os arquivos.' });
         if (rusa.j.length) return resp(400, { codigo: 'ARQUIVO_EM_USO', mensagem: 'Um dos arquivos já pertence a outro holerite.' });
 
-        var rlote2 = await rest('POST', 'holerite_lotes', { empresa_id: emp, mes: mes, ano: ano, pdf_nome: pdfNome, total_encontrados: itens.length, status: 'pronto' }, true);
+        var rlote2 = await rest('POST', 'holerite_lotes', { empresa_id: emp, mes: mes, ano: ano, pdf_nome: pdfNome, tipo: tipo, total_encontrados: itens.length, status: 'pronto' }, true);
         if (!rlote2.ok || !rlote2.j.length) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível criar o lote.' });
         var lote2 = rlote2.j[0].id;
 
-        var rex2 = await rest('GET', 'holerites?mes=eq.' + mes + '&ano=eq.' + ano + '&func_id=in.(' + idsN.join(',') + ')' + eq + '&select=id,func_id,arquivo_path');
+        var rex2 = await rest('GET', 'holerites?mes=eq.' + mes + '&ano=eq.' + ano + '&tipo=eq.' + tipo + '&func_id=in.(' + idsN.join(',') + ')' + eq + '&select=id,func_id,arquivo_path');
         if (!rex2.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível conferir os holerites existentes.' });
         var jaTem2 = {};
         rex2.j.forEach(function (e) { jaTem2[e.func_id] = e; });
@@ -220,7 +224,7 @@ exports.handler = async function (event) {
             if (!rup.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível atualizar os holerites.' });
             if (ex.arquivo_path && ex.arquivo_path !== item.arquivo_path) antigos.push(ex.arquivo_path);
           } else {
-            var rcr = await rest('POST', 'holerites', Object.assign({ empresa_id: emp, func_id: item.func_id, mes: mes, ano: ano }, dadosH));
+            var rcr = await rest('POST', 'holerites', Object.assign({ empresa_id: emp, func_id: item.func_id, mes: mes, ano: ano, tipo: tipo }, dadosH));
             if (!rcr.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível criar os holerites.' });
           }
         }
@@ -232,7 +236,7 @@ exports.handler = async function (event) {
             await fetch(sbUrl + '/rest/v1/holerite_nomes?on_conflict=empresa_id,nome_norm', {
               method: 'POST',
               headers: Object.assign({}, H, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
-              body: JSON.stringify({ empresa_id: emp, func_id: itens[il].func_id, nome_norm: nn })
+              body: JSON.stringify({ empresa_id: emp, func_id: itens[il].func_id, nome_norm: nn, codigo: /^\d{1,9}$/.test(String(itens[il].codigo || '')) ? String(itens[il].codigo) : null })
             });
           }
         } catch (e) { console.error('holerites: nomes', e); }
@@ -252,7 +256,8 @@ exports.handler = async function (event) {
       if (corpo.todos) {
         var mesT = inteiro(corpo.mes, 1, 12), anoT = inteiro(corpo.ano, 2024, 2100);
         if (!mesT || !anoT) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Mês inválido.' });
-        var rt = await rest('PATCH', 'holerites?status=eq.pendente&mes=eq.' + mesT + '&ano=eq.' + anoT + eq, { status: 'enviado', enviado_em: agora }, true);
+        var tipoT = TIPOS.indexOf(corpo.tipo) >= 0 ? '&tipo=eq.' + corpo.tipo : '';
+        var rt = await rest('PATCH', 'holerites?status=eq.pendente&mes=eq.' + mesT + '&ano=eq.' + anoT + tipoT + eq, { status: 'enviado', enviado_em: agora }, true);
         if (!rt.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível atualizar.' });
         return resp(200, { ok: true, total: rt.j.length });
       }
