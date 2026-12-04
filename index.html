@@ -3530,6 +3530,22 @@ function hlNomesNaPagina(texto){
   return out;
 }
 
+// Tipos de holerite (chave do holerite = funcionária + mês + ano + tipo)
+var HL_TIPOS={mensal:'Mensal','13_adiantamento':'13º adiantamento','13_salario':'13º salário',ferias:'Férias',rescisao:'Rescisão'};
+// Tipo impresso no recibo ("13o. Adiantamento" no cabeçalho). Vale quando aparece em metade ou mais das páginas;
+// sem isso, 'mensal'. Férias e rescisão a gestora escolhe na mão.
+function hlTipoPdf(paginasTexto){
+  var n=paginasTexto.length,ad=0,sal=0;
+  paginasTexto.forEach(function(t){
+    t=String(t||'');
+    if(/13\s*[ºo°]\.?\s*adiantamento/i.test(t))ad++;
+    else if(/13\s*[ºo°]\.?\s*sal[aá]rio/i.test(t))sal++;
+  });
+  if(n&&ad*2>=n)return '13_adiantamento';
+  if(n&&sal*2>=n)return '13_salario';
+  return 'mensal';
+}
+
 // Mês/ano impressos no recibo ("Novembro de 2026"). Se houver mais de um, devolve null.
 function hlCompetencia(paginasTexto){
   var MESES_PT=['janeiro','fevereiro','marco','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
@@ -3605,7 +3621,8 @@ function hlSugerir(nomePdf,funcs){
 // homonimo: outra página tem o MESMO nome com OUTRO código de funcionário: nada é preenchido sozinho
 function hlMontarPlano(paginasTexto,funcs,mapa){
   var porNorm={},ativos={};
-  (mapa||[]).forEach(function(e){porNorm[e.nome_norm]=e.func_id;});
+  var codMapa={};
+  (mapa||[]).forEach(function(e){porNorm[e.nome_norm]=e.func_id;codMapa[e.nome_norm]=e.codigo||'';});
   funcs.forEach(function(f){ativos[f.id]=true;});
   var plano=paginasTexto.map(function(txt,i){
     var item={pagina:i+1,nomePdf:'',nomesPdf:[],codigo:'',homonimo:false,confirmado:false,func_id:null,origem:'',motivo:'',candidatos:[],problema:'',ignorar:false};
@@ -3630,7 +3647,14 @@ function hlMontarPlano(paginasTexto,funcs,mapa){
     item.nomePdf=nomes[0];
     item.codigo=(regs.filter(function(r){return r.codigo;})[0]||{codigo:''}).codigo;
     var fid=porNorm[nomes[0]];
-    if(fid&&ativos[fid]){item.func_id=fid;item.origem='mapa';return item;}
+    if(fid&&ativos[fid]){
+      item.func_id=fid;item.origem='mapa';
+      // nome E código da contabilidade iguais aos de um envio já confirmado: não pergunta de novo.
+      // Sem código no PDF, ou código diferente do guardado: a gestora confirma (pode ser outra pessoa com o mesmo nome).
+      if(item.codigo&&codMapa[nomes[0]]&&item.codigo===codMapa[nomes[0]]){item.confirmado=true;item.automatico=true;}
+      else item.motivo=codMapa[nomes[0]]&&item.codigo?'o código da contabilidade mudou ('+codMapa[nomes[0]]+' → '+item.codigo+')':'nome já confirmado antes, mas ainda sem código para conferir';
+      return item;
+    }
     var sg=hlSugerir(nomes[0],funcs);
     item.candidatos=sg.candidatos;
     item.motivo=sg.motivo;
@@ -3651,6 +3675,7 @@ function hlMontarPlano(paginasTexto,funcs,mapa){
       it.func_id=null;
       it.origem='';
       it.confirmado=false;
+      it.automatico=false;
       it.motivo='há outra página com o mesmo nome e outro código de funcionário (ou sem código lido): pode ser homônima';
     }
   });
@@ -3697,6 +3722,9 @@ function hlValidarPlano(plano,funcs,ctx){
       erros.push('Páginas com códigos de funcionário diferentes ('+cs.join(' e ')+') estão indo para a mesma funcionária ('+nomeDe(fid)+'): podem ser homônimas. Confira.');
     }
   });
+  if(ctx&&ctx.tipoDetectado&&ctx.tipo!==ctx.tipoDetectado&&!ctx.aceitoTipo){
+    erros.push('O PDF parece ser de "'+HL_TIPOS[ctx.tipoDetectado]+'", mas o tipo escolhido é "'+HL_TIPOS[ctx.tipo]+'".');
+  }
   if(ctx&&!ctx.competencia&&!ctx.aceitoSemMes){
     erros.push('Não consegui ler o mês no PDF. Confirme que ele é mesmo de '+ctx.mes+'/'+ctx.ano+'.');
   }
@@ -3713,16 +3741,16 @@ function hlAgrupar(plano){
   var g={},ordem=[];
   plano.forEach(function(it){
     if(it.ignorar||!it.func_id)return;
-    if(!g[it.func_id]){g[it.func_id]={func_id:it.func_id,paginas:[],nomePdf:''};ordem.push(it.func_id);}
+    if(!g[it.func_id]){g[it.func_id]={func_id:it.func_id,paginas:[],nomePdf:'',codigo:''};ordem.push(it.func_id);}
     g[it.func_id].paginas.push(it.pagina);
-    if(!g[it.func_id].nomePdf&&it.nomePdf&&!it.homonimo)g[it.func_id].nomePdf=it.nomePdf;
+    if(!g[it.func_id].nomePdf&&it.nomePdf&&!it.homonimo){g[it.func_id].nomePdf=it.nomePdf;g[it.func_id].codigo=it.codigo||'';}
   });
   return ordem.map(function(k){return g[k];});
 }
 
 // Nos holerites que já existem (mesmo mês/ano) para a funcionária escolhida: o que vai ser substituído.
-function hlExistente(existentes,func_id,mes,ano){
-  return (existentes||[]).filter(function(h){return h.func_id===func_id&&h.mes===mes&&h.ano===ano;})[0]||null;
+function hlExistente(existentes,func_id,mes,ano,tipo){
+  return (existentes||[]).filter(function(h){return h.func_id===func_id&&h.mes===mes&&h.ano===ano&&(h.tipo||'mensal')===(tipo||'mensal');})[0]||null;
 }
 
 // ── Recursos da página: o /Resources pode ser COMPARTILHADO e listar o conteúdo de todas as páginas ──
@@ -3914,7 +3942,7 @@ async function gDocs(){
         var ass=hl.status==='assinado';
         hG+='<div class="card" style="padding:14px"><div style="display:flex;align-items:center;gap:12px">'
           +'<div style="font-size:28px">'+(ass?'✅':'📄')+'</div>'
-          +'<div style="flex:1"><div style="font-weight:700;font-size:15px">'+MESES[hl.mes-1]+'/'+hl.ano+'</div>'
+          +'<div style="flex:1"><div style="font-weight:700;font-size:15px">'+MESES[hl.mes-1]+'/'+hl.ano+((hl.tipo&&hl.tipo!=='mensal')?' · '+(HL_TIPOS[hl.tipo]||''):'')+'</div>'
           +'<div style="font-size:12px;color:'+(ass?'var(--gd)':'var(--t2)')+';margin-top:3px">'+(ass?'Assinado (Gov.br)':'Disponível para assinar')+'</div>'
           +(hl.assinado_em?'<div style="font-size:11px;color:var(--t3)">Assinado em '+new Date(hl.assinado_em).toLocaleDateString('pt-BR')+'</div>':'')
           +'</div>'
@@ -4146,7 +4174,11 @@ async function gDocs(){
       +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'
       +'<select id="hl-mes">'+MESES.map(function(m,i){return '<option value="'+(i+1)+'"'+(i+1===mS?' selected':'')+'>'+m+'</option>';}).join('')+'</select>'
       +'<input type="number" id="hl-ano" value="'+aS+'" min="2024" max="2030">'
-      +'</div></div>'
+      +'</div>'
+      +'<label style="margin-top:8px">Tipo de holerite</label>'
+      +'<select id="hl-tipo">'+Object.keys(HL_TIPOS).map(function(k){return '<option value="'+k+'">'+HL_TIPOS[k]+'</option>';}).join('')+'</select>'
+      +'<div style="font-size:11px;color:var(--t2);margin-top:4px">Se o PDF for de 13º, o app reconhece sozinho. Cada tipo é guardado separado: o 13º não substitui o holerite do mês.</div>'
+      +'</div>'
       +'<label style="display:flex;align-items:center;justify-content:center;gap:8px;background:var(--td);color:#fff;border-radius:10px;padding:13px;font-weight:600;cursor:pointer;font-size:15px;margin-top:4px">'
       +'<i class="ti ti-upload"></i> Selecionar PDF'
       +'<input type="file" id="hl-file" accept=".pdf" style="display:none" onchange="processarHoleritePdf(this)">'
@@ -4164,15 +4196,16 @@ async function gDocs(){
         +'<div style="text-align:center;background:var(--bg);border-radius:10px;padding:10px"><div style="font-size:20px;font-weight:800;color:var(--t2)">'+pendentes+'</div><div style="font-size:11px;color:var(--t2)">Pendentes</div></div>'
         +'</div>';
 
-      // Botão marcar todos como compartilhado
-      var temPendente=holMes.some(function(hx){return hx.status==='pendente';});
-      if(temPendente){
-        h+='<button class="btn bp" style="width:100%;justify-content:center;margin-bottom:10px" onclick="marcarTodosCompartilhado('+mesAtual+','+anoAtual+')">'
-          +'<i class="ti ti-share"></i> Marcar todos como compartilhado</button>';
+      // Um bloco por tipo (mensal, 13º adiantamento...): cada tipo tem a sua lista e o seu "marcar todos"
+      Object.keys(HL_TIPOS).forEach(function(tk){
+      var grupo=holMes.filter(function(hx){return (hx.tipo||'mensal')===tk;});
+      if(!grupo.length)return;
+      h+='<div style="font-weight:700;font-size:13px;margin:10px 0 6px;color:var(--tdd)">'+HL_TIPOS[tk]+'</div>';
+      if(grupo.some(function(hx){return hx.status==='pendente';})){
+        h+='<button class="btn bp" style="width:100%;justify-content:center;margin-bottom:10px" onclick="marcarTodosCompartilhado('+mesAtual+','+anoAtual+',\''+tk+'\')">'
+          +'<i class="ti ti-share"></i> Marcar todos ('+HL_TIPOS[tk]+') como compartilhado</button>';
       }
-
-      // Lista por funcionária
-      holMes.forEach(function(hl){
+      grupo.forEach(function(hl){
         var func=funcs.find(function(f){return f.id===hl.func_id;})||{nome:'Funcionária '+hl.func_id};
         var icone=hl.status==='assinado'?'✅':hl.status==='enviado'?'📤':'📄';
         var cor=hl.status==='assinado'?'var(--gd)':hl.status==='enviado'?'var(--wn)':'var(--t2)';
@@ -4191,6 +4224,7 @@ async function gDocs(){
           +'</div>'
           +'</div>';
       });
+      });
 
       h+='</div>';
     }
@@ -4200,7 +4234,7 @@ async function gDocs(){
       h+='<div class="ct2"><i class="ti ti-history"></i> Lotes anteriores</div>';
       lotes.slice(1).forEach(function(lt){
         h+='<div class="card" style="padding:12px"><div style="display:flex;justify-content:space-between;align-items:center">'
-          +'<div><div style="font-weight:600;font-size:13px">'+MESES[lt.mes-1]+'/'+lt.ano+'</div>'
+          +'<div><div style="font-weight:600;font-size:13px">'+MESES[lt.mes-1]+'/'+lt.ano+' · '+(HL_TIPOS[lt.tipo]||'Mensal')+'</div>'
           +'<div style="font-size:11px;color:var(--t2)">'+lt.total_encontrados+' funcionárias • '+hlEsc(lt.pdf_nome)+'</div></div>'
           +'<span class="bx '+(lt.status==='pronto'?'tl':'ok')+'">'+lt.status+'</span>'
           +'</div></div>';
@@ -4218,6 +4252,7 @@ window.processarHoleritePdf=async function(input){
   var prog=document.getElementById('hl-progresso');
   var mes=parseInt(document.getElementById('hl-mes').value);
   var ano=parseInt(document.getElementById('hl-ano').value);
+  var tipoSel=(document.getElementById('hl-tipo')||{}).value||'mensal';
 
   prog.style.display='block';
   prog.style.textAlign='center';
@@ -4240,7 +4275,10 @@ window.processarHoleritePdf=async function(input){
     var rl=await hol('listar');
     var existentes=(rl.ok&&rl.j&&rl.j.holerites)||[];
 
-    window._hlPlano={plano:hlMontarPlano(paginas,funcs,mapa),funcs:funcs,buf:buf,file:file.name,mes:mes,ano:ano,salvando:false,existentes:existentes,competencia:hlCompetencia(paginas),textos:paginas,aceitoSemMes:false};
+    window._hlPlano={plano:hlMontarPlano(paginas,funcs,mapa),funcs:funcs,buf:buf,file:file.name,mes:mes,ano:ano,salvando:false,existentes:existentes,competencia:hlCompetencia(paginas),textos:paginas,aceitoSemMes:false,aceitoTipo:false,tipo:tipoSel,tipoDetectado:hlTipoPdf(paginas),tipoAuto:false};
+    // seletor deixado em "Mensal" e o PDF é de 13º: usa o tipo do PDF e avisa na conferência
+    if(tipoSel==='mensal'&&window._hlPlano.tipoDetectado!=='mensal'){window._hlPlano.tipo=window._hlPlano.tipoDetectado;window._hlPlano.tipoAuto=true;}
+    var selT=document.getElementById('hl-tipo');if(selT)selT.value=window._hlPlano.tipo;
     window.hlMostrarConferencia();
 
   }catch(e){
@@ -4257,7 +4295,7 @@ window.hlMostrarConferencia=function(){
   if(!box)return;
   box.style.display='block';
   box.style.textAlign='left';
-  var ctx={mes:P.mes,ano:P.ano,competencia:P.competencia,aceitoSemMes:P.aceitoSemMes};
+  var ctx={mes:P.mes,ano:P.ano,competencia:P.competencia,aceitoSemMes:P.aceitoSemMes,tipo:P.tipo,tipoDetectado:P.tipoDetectado,aceitoTipo:P.aceitoTipo};
   var erros=hlValidarPlano(P.plano,P.funcs,ctx);
   var nomeDe=function(id){var f=P.funcs.filter(function(x){return x.id===id;})[0];return f?f.nome:'';};
   var rotuloStatus={pendente:'pendente',enviado:'compartilhado',assinado:'assinado'};
@@ -4265,6 +4303,17 @@ window.hlMostrarConferencia=function(){
   var h='<div style="font-weight:700;font-size:14px;margin-bottom:4px;color:var(--t1)">Confira antes de salvar</div>'
     +'<div style="font-size:12px;color:var(--t2);margin-bottom:8px">O PDF será separado por pessoa. Cada funcionária só poderá abrir o arquivo com as páginas dela, e só depois que você compartilhar.</div>';
 
+  h+='<div style="background:var(--tl);border-radius:8px;padding:10px;margin-bottom:8px;font-size:12px;color:var(--t1)">'
+    +'<b>'+HL_TIPOS[P.tipo]+' · '+MESES[P.mes-1]+'/'+P.ano+'</b>'
+    +(P.tipoAuto?'<div style="color:var(--t2);margin-top:2px">Tipo reconhecido automaticamente no PDF.</div>':'')
+    +'</div>';
+  if(P.tipoDetectado&&P.tipo!==P.tipoDetectado&&!P.aceitoTipo){
+    h+='<div style="background:#FDECEA;border-radius:8px;padding:10px;margin-bottom:8px;font-size:12px;color:#B3261E">'
+      +'O PDF parece ser de <b>'+HL_TIPOS[P.tipoDetectado]+'</b>, mas o tipo escolhido é <b>'+HL_TIPOS[P.tipo]+'</b>.'
+      +'<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">'
+      +'<button class="btn" style="font-size:12px;padding:6px 10px" onclick="hlUsarTipo()">Usar '+HL_TIPOS[P.tipoDetectado]+'</button>'
+      +'<button class="btn" style="font-size:12px;padding:6px 10px" onclick="hlAceitarTipo()">Manter '+HL_TIPOS[P.tipo]+'</button></div></div>';
+  }
   if(P.competencia&&(P.competencia.mes!==P.mes||P.competencia.ano!==P.ano)){
     h+='<div style="background:#FDECEA;border-radius:8px;padding:10px;margin-bottom:8px;font-size:12px;color:#B3261E">'
       +'O PDF é de <b>'+MESES[P.competencia.mes-1]+'/'+P.competencia.ano+'</b>, mas o mês escolhido é <b>'+MESES[P.mes-1]+'/'+P.ano+'</b>.'
@@ -4283,9 +4332,10 @@ window.hlMostrarConferencia=function(){
     if(it.problema==='varios_nomes'){cor='#E24B4A';st='Esta página tem mais de um nome ('+hlEsc(it.nomesPdf.join(', '))+') ou códigos diferentes. Não será enviada. Separe o PDF e tente de novo.';}
     else if(it.ignorar){cor='var(--t2)';st='Esta página não será enviada.';}
     else if(it.origem==='manual'){cor='var(--td)';st='Escolhida por você.';}
+    else if(it.automatico){cor='var(--gd)';st='Reconhecida: nome e código da contabilidade já confirmados antes.';}
     else if((it.origem==='sugestao'||it.origem==='mapa')&&it.confirmado){cor='var(--gd)';st='Confirmada por você.';}
     else if(it.origem==='mapa'){
-      cor='#B26A00';st='Nome reconhecido de envios anteriores. Confira se é a mesma pessoa.';
+      cor='#B26A00';st='Nome já confirmado antes ('+hlEsc(it.motivo)+'). Confirme uma vez e das próximas não pergunta.';
       botao='<button class="btn bp" style="margin-top:6px;font-size:12px;padding:7px 12px" onclick="hlConfirmarPagina('+i+')"><i class="ti ti-check"></i> Confirmar: '+hlEsc(nomeDe(it.func_id))+'</button>';
     }
     else if(it.origem==='sugestao'){
@@ -4302,11 +4352,11 @@ window.hlMostrarConferencia=function(){
       if(it.motivo)st=hlEsc(it.motivo.charAt(0).toUpperCase()+it.motivo.slice(1))+'. Escolha a funcionária.';
       if(it.candidatos&&it.candidatos.length){st+=' Possíveis: '+hlEsc(it.candidatos.map(nomeDe).join(', '))+'.';}
     }
-    var ex=(it.func_id&&!it.ignorar)?hlExistente(P.existentes,it.func_id,P.mes,P.ano):null;
+    var ex=(it.func_id&&!it.ignorar)?hlExistente(P.existentes,it.func_id,P.mes,P.ano,P.tipo):null;
     var aviso='';
     if(ex){
       var grave=ex.status!=='pendente';
-      aviso='<div style="font-size:11px;color:'+(grave?'#E24B4A':'#B26A00')+';margin-top:4px">Já existe holerite de '+MESES[P.mes-1]+'/'+P.ano+' desta funcionária ('+rotuloStatus[ex.status]+'). Salvar substitui o arquivo e volta para Pendente'+(ex.status==='assinado'?', apagando a assinatura':'')+'.</div>';
+      aviso='<div style="font-size:11px;color:'+(grave?'#E24B4A':'#B26A00')+';margin-top:4px">Já existe holerite ('+HL_TIPOS[P.tipo]+') de '+MESES[P.mes-1]+'/'+P.ano+' desta funcionária ('+rotuloStatus[ex.status]+'). Salvar substitui o arquivo e volta para Pendente'+(ex.status==='assinado'?', apagando a assinatura':'')+'.</div>';
     }
     var travada=it.problema==='varios_nomes';
     var opts='<option value=""'+((!it.func_id&&!it.ignorar)?' selected':'')+'>— escolher —</option>';
@@ -4343,6 +4393,19 @@ window.hlConfirmarPagina=function(i){
   window.hlMostrarConferencia();
 };
 
+window.hlUsarTipo=function(){
+  var P=window._hlPlano;
+  if(!P)return;
+  P.tipo=P.tipoDetectado;P.tipoAuto=true;
+  var sel=document.getElementById('hl-tipo');if(sel)sel.value=P.tipo;
+  window.hlMostrarConferencia();
+};
+window.hlAceitarTipo=function(){
+  var P=window._hlPlano;
+  if(!P)return;
+  P.aceitoTipo=true;
+  window.hlMostrarConferencia();
+};
 window.hlAceitarMes=function(){
   var P=window._hlPlano;
   if(!P)return;
@@ -4381,19 +4444,19 @@ window.hlCancelar=function(){
 window.hlConfirmar=async function(){
   var P=window._hlPlano;
   if(!P||P.salvando)return;
-  var ctx={mes:P.mes,ano:P.ano,competencia:P.competencia,aceitoSemMes:P.aceitoSemMes};
+  var ctx={mes:P.mes,ano:P.ano,competencia:P.competencia,aceitoSemMes:P.aceitoSemMes,tipo:P.tipo,tipoDetectado:P.tipoDetectado,aceitoTipo:P.aceitoTipo};
   if(hlValidarPlano(P.plano,P.funcs,ctx).length){window.hlMostrarConferencia();return;}
   var grupos=hlAgrupar(P.plano);
   var nomeDe=function(id){var f=P.funcs.filter(function(x){return x.id===id;})[0];return f?f.nome:String(id);};
 
   // quem já tem holerite compartilhado/assinado deste mês: confirmar antes de substituir
   var subst=grupos.filter(function(g){
-    var ex=hlExistente(P.existentes,g.func_id,P.mes,P.ano);
+    var ex=hlExistente(P.existentes,g.func_id,P.mes,P.ano,P.tipo);
     return ex&&(ex.status==='enviado'||ex.status==='assinado');
   });
   if(subst.length){
-    var temAss=subst.some(function(g){return hlExistente(P.existentes,g.func_id,P.mes,P.ano).status==='assinado';});
-    var msg='Já existe holerite de '+MESES[P.mes-1]+'/'+P.ano+' compartilhado ou assinado para: '+subst.map(function(g){return nomeDe(g.func_id);}).join(', ')+'.\n\n'
+    var temAss=subst.some(function(g){return hlExistente(P.existentes,g.func_id,P.mes,P.ano,P.tipo).status==='assinado';});
+    var msg='Já existe holerite ('+HL_TIPOS[P.tipo]+') de '+MESES[P.mes-1]+'/'+P.ano+' compartilhado ou assinado para: '+subst.map(function(g){return nomeDe(g.func_id);}).join(', ')+'.\n\n'
       +'Salvar vai trocar o arquivo e voltar para Pendente'+(temAss?', apagando a assinatura de quem já assinou':'')+'.\n\nContinuar?';
     if(!confirm(msg))return;
   }
@@ -4422,17 +4485,17 @@ window.hlConfirmar=async function(){
       var up=await fetch(pr.j.upload_url,{method:'PUT',body:fd});
       if(!up.ok)throw new Error('Não foi possível guardar o arquivo. Tente de novo.');
       enviados.push(pr.j.path);
-      itens.push({func_id:g.func_id,nome_pdf:g.nomePdf,paginas:g.paginas,arquivo_path:pr.j.path});
+      itens.push({func_id:g.func_id,nome_pdf:g.nomePdf,codigo:g.codigo,paginas:g.paginas,arquivo_path:pr.j.path});
     }
     box.innerHTML='<i class="ti ti-loader ti-spin"></i> Registrando os holerites...';
-    var ir=await hol('importar',{mes:P.mes,ano:P.ano,pdf_nome:P.file,itens:itens});
+    var ir=await hol('importar',{mes:P.mes,ano:P.ano,tipo:P.tipo,pdf_nome:P.file,itens:itens});
     if(!ir.ok)throw new Error((ir.j&&ir.j.mensagem)||'Não foi possível salvar os holerites.');
 
     var resumo=grupos.map(function(g){
       return hlEsc(nomeDe(g.func_id))+' (pág. '+g.paginas.join(', ')+')';
     }).join('; ');
     window._hlPlano=null;
-    box.innerHTML='✅ '+grupos.length+' holerite(s) separados e guardados para '+MESES[P.mes-1]+'/'+P.ano+': '+resumo+'.<br>Ficam como Pendente até você compartilhar.';
+    box.innerHTML='✅ '+grupos.length+' holerite(s) separados e guardados ('+HL_TIPOS[P.tipo]+', '+MESES[P.mes-1]+'/'+P.ano+'): '+resumo+'.<br>Ficam como Pendente até você compartilhar.';
     setTimeout(function(){gDocs();},3500);
   }catch(e){
     console.error(e);
@@ -4458,9 +4521,9 @@ window.marcarAssinado=async function(holId){
 };
 
 // ── Marcar todos os pendentes como compartilhado ──
-window.marcarTodosCompartilhado=async function(mes,ano){
-  if(!confirm('Marcar todos os holerites de '+MESES[mes-1]+'/'+ano+' como compartilhados?'))return;
-  var r=await hol('marcar',{todos:true,mes:mes,ano:ano});
+window.marcarTodosCompartilhado=async function(mes,ano,tipo){
+  if(!confirm('Marcar todos os holerites ('+(HL_TIPOS[tipo]||'todos os tipos')+') de '+MESES[mes-1]+'/'+ano+' como compartilhados?'))return;
+  var r=await hol('marcar',{todos:true,mes:mes,ano:ano,tipo:tipo});
   if(!r.ok){alert((r.j&&r.j.mensagem)||'Não foi possível atualizar.');return;}
   if(!r.j.total){alert('Nenhum holerite pendente.');return;}
   gDocs();
@@ -5345,7 +5408,7 @@ async function fDocs(){
           +'<div style="display:flex;align-items:center;gap:12px">'
           +'<div style="font-size:28px">'+icone+'</div>'
           +'<div style="flex:1">'
-          +'<div style="font-weight:700;font-size:15px">'+MESES[hl.mes-1]+'/'+hl.ano+'</div>'
+          +'<div style="font-weight:700;font-size:15px">'+MESES[hl.mes-1]+'/'+hl.ano+((hl.tipo&&hl.tipo!=='mensal')?' · '+(HL_TIPOS[hl.tipo]||''):'')+'</div>'
           +'<div style="font-size:12px;color:'+cor+';margin-top:3px">'+badge+'</div>'
           +(hl.assinado_em?'<div style="font-size:11px;color:var(--t3)">Assinado em '+new Date(hl.assinado_em).toLocaleDateString('pt-BR')+'</div>':'')
           +'</div>'
