@@ -1785,8 +1785,9 @@ async function azulPesosDia(mes,ano){
 }
 function pesoSemana(pw,w){var t=0;w.dias.forEach(function(d){t+=pw.pesos[d]||0;});return t;}
 // rows: vendas do mês (data_venda dd/mm/aaaa, valor). Devolve o card HTML.
-function htmlMetaSemanal(titulo,meta,rows,pw,mes,ano){
+function htmlMetaSemanal(titulo,meta,rows,pw,mes,ano,com){
   if(!(meta>0))return '';
+  var c100=com?gF(100).pct/100:0;
   var sem=pgSemanasMes(mes,ano),hoje=new Date();hoje.setHours(12,0,0,0);
   var venDia={};
   rows.forEach(function(v){
@@ -1801,12 +1802,20 @@ function htmlMetaSemanal(titulo,meta,rows,pw,mes,ano){
     +'<div style="font-size:11px;color:var(--t2);margin-bottom:8px">'
     +(pw.padrao?'Sem histórico do ano anterior: dias de segunda a sábado com o mesmo peso.':'Distribuição baseada nas vendas de '+MESES[pw.refMes-1]+'/'+pw.refAno+': cada dia e semana pesa o que vendeu no mesmo período do ano passado.')
     +'</div>';
+  if(com){
+    h+='<div style="background:linear-gradient(135deg,#FFF8E1,#FFFDE7);border:1.5px solid #F9A825;border-radius:12px;padding:10px 12px;margin-bottom:10px;text-align:center">'
+      +'<div style="font-size:11px;color:#7B5800;font-weight:700;text-transform:uppercase;letter-spacing:.5px">💰 Quanto você pode ganhar de comissão</div>'
+      +'<div style="font-size:13px;color:#7B5800;margin-top:4px">Batendo as metas de todos os dias: <strong style="font-size:17px;color:#E65100">'+fm(cC(meta,meta))+'</strong></div>'
+      +'<div style="font-size:12px;color:#7B5800;margin-top:2px">Passando de 120% da meta: <strong>'+fm(cC(meta,meta*1.21))+'</strong> · Hoje você tem <strong>'+fm(com.atual)+'</strong></div></div>';
+  }
   if(hojeDia>=1&&hojeDia<=31&&pw.pesos[hojeDia]!==undefined&&hojeDia<=sem[sem.length-1].fim){
     var mh=meta*pw.pesos[hojeDia],vh=venDia[hojeDia]||0;
     h+='<div style="background:#E0F2F1;border-radius:10px;padding:10px;margin-bottom:10px;text-align:center">'
       +'<div style="font-size:12px;color:var(--t2)">Meta de hoje ('+DS[hoje.getDay()]+' '+String(hojeDia).padStart(2,'0')+'/'+String(mes).padStart(2,'0')+') · '+(pw.pesos[hojeDia]*100).toFixed(1).replace('.',',')+'% do mês</div>'
       +'<div style="font-size:clamp(18px,5.5vw,24px);font-weight:800;color:#00695C">'+fi(mh)+'</div>'
-      +'<div style="font-size:12px;color:var(--t2)">Vendido até agora: '+fi(vh)+(mh>0?' ('+Math.round(vh/mh*100)+'%)':'')+'</div></div>';
+      +'<div style="font-size:12px;color:var(--t2)">Vendido até agora: '+fi(vh)+(mh>0?' ('+Math.round(vh/mh*100)+'%)':'')+'</div>'
+      +(com?'<div style="font-size:12px;color:#7B5800;font-weight:700;margin-top:3px">💰 Bater a meta de hoje rende '+fm(mh*c100)+' de comissão</div>':'')
+      +'</div>';
   }
   var acM=0,acV=0;
   sem.forEach(function(w,i){
@@ -1822,7 +1831,7 @@ function htmlMetaSemanal(titulo,meta,rows,pw,mes,ano){
       +'<div style="font-size:13px;font-weight:700">Semana '+(i+1)+' <span style="font-weight:400;font-size:11px;color:var(--t2)">(dias '+w.ini+' a '+w.fim+' · '+(pS*100).toFixed(1).replace('.',',')+'% do mês)</span></div>'
       +'<div style="font-size:12px;font-weight:700;color:'+cor+'">'+st+'</div></div>'
       +'<div style="display:flex;justify-content:space-between;font-size:12px;margin-top:3px">'
-      +'<span>Meta: <strong>'+fi(mS2)+'</strong> <span style="color:var(--t2)">▾ dias</span></span>'
+      +'<span>Meta: <strong>'+fi(mS2)+'</strong>'+(com?' <span style="color:#7B5800;font-weight:700">· 💰 '+fm(mS2*c100)+'</span>':'')+' <span style="color:var(--t2)">▾ dias</span></span>'
       +'<span style="color:var(--t2)">Vendido: '+fi(vS)+'</span></div>'
       +'<div class="pb" style="height:5px;margin-top:5px"><div class="pf" style="width:'+Math.min(perc,100)+'%;background:'+(perc>=100?'#00897B':atual?'#BA7517':'#E24B4A')+'"></div></div>'
       +'</summary><div style="margin-top:6px">';
@@ -1831,7 +1840,7 @@ function htmlMetaSemanal(titulo,meta,rows,pw,mes,ano){
       var pd=d<hojeDia||passou;
       h+='<div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px dashed var(--bd)'+(d===hojeDia?';font-weight:700':'')+'">'
         +'<span>'+DS[dt.getDay()]+' '+String(d).padStart(2,'0')+' <span style="color:var(--t2)">('+((pw.pesos[d]||0)*100).toFixed(1).replace('.',',')+'%)</span></span>'
-        +'<span>meta '+fi(md)+(pd||d===hojeDia?' · <span style="color:'+(vd>=md?'#00695C':'#E24B4A')+'">'+fi(vd)+'</span>':'')+'</span></div>';
+        +'<span>meta '+fi(md)+(com?' <span style="color:#7B5800">💰'+fm(md*c100)+'</span>':'')+(pd||d===hojeDia?' · <span style="color:'+(vd>=md?'#00695C':'#E24B4A')+'">'+fi(vd)+'</span>':'')+'</span></div>';
     });
     h+='</div></details>';
   });
@@ -5494,7 +5503,7 @@ async function fMetas(){
     +'</div></div>';
 
   // ── META POR SEMANA ──
-  h+=htmlMetaSemanal('Sua meta por semana',meta,vendasMes,pwV,mS,aS);
+  h+=htmlMetaSemanal('Sua meta por semana',meta,vendasMes,pwV,mS,aS,{atual:cC(meta,v)});
 
   // ── CARD ESTÍMULO COMISSÃO (todas as faixas) ──
   if(meta>0){
