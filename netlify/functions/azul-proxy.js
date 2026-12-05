@@ -127,15 +127,17 @@ exports.handler = async function (event) {
   } else if (claims.role === 'gerente' || claims.role === 'vendedora') {
     // gerente tambem le os itens das vendas (estoque), sempre travado na filial dela; vendedora nao
     // escopo=estoque: quem tem o modulo Estoque le as vendas da loja inteira (so da propria filial) para atualizar o saldo
+    // escopo=loja_dia: total de vendas da loja por dia (sem vendedora nem itens) para a meta bonus da loja
+    var escopoLoja = params.escopo === 'loja_dia' && path === 'vendas';
     var escopoEstoque = params.escopo === 'estoque' && claims.est && (path === 'vendas' || path === 'vendas/itens');
     if (!PATHS_METAS[path] && !escopoEstoque && !(claims.role === 'gerente' && path === 'vendas/itens')) {
       return auth.resposta(403, { erro: true, codigo: 'SEM_PERMISSAO', mensagem: 'Seu perfil nao tem acesso a este dado.' });
     }
-    if (!claims.fil || (claims.role === 'vendedora' && !claims.vend && !escopoEstoque)) {
+    if (!claims.fil || (claims.role === 'vendedora' && !claims.vend && !escopoEstoque && !escopoLoja)) {
       return auth.resposta(403, { erro: true, codigo: 'MAPEAMENTO_AZUL_PENDENTE', mensagem: 'Seu cadastro ainda nao esta ligado a Azul. Fale com a gestora.' });
     }
     forcados.filial = String(claims.fil);
-    if (claims.role === 'vendedora' && !escopoEstoque) forcados.vendedor = String(claims.vend);
+    if (claims.role === 'vendedora' && !escopoEstoque && !escopoLoja) forcados.vendedor = String(claims.vend);
   } else {
     return auth.resposta(403, { erro: true, codigo: 'SEM_PERMISSAO', mensagem: 'Perfil sem acesso.' });
   }
@@ -169,6 +171,22 @@ exports.handler = async function (event) {
     }
 
     var texto = await r.text();
+
+    // Total da loja por dia: devolve so data + soma (nada de vendedora/itens)
+    if (r.ok && params.escopo === 'loja_dia' && path === 'vendas' && claims.role !== 'gestor') {
+      try {
+        var jl = JSON.parse(texto), porDia = {};
+        (jl.vendas || []).forEach(function (v) {
+          if (v.situacao_codigo !== 1) return;
+          var d = String(v.data).slice(0, 10);
+          porDia[d] = (porDia[d] || 0) + (Number(v.total_real_venda) || 0);
+        });
+        var linhas = Object.keys(porDia).map(function (d) { return { data: d, total_real_venda: porDia[d], situacao_codigo: 1 }; });
+        return { statusCode: 200, headers: headers, body: JSON.stringify({ vendas: linhas }) };
+      } catch (e) {
+        return auth.resposta(502, { erro: true, codigo: 'RESPOSTA_INVALIDA', mensagem: 'Nao foi possivel somar as vendas da loja.' });
+      }
+    }
 
     // Rateio: vendas feitas por um codigo sem dona (ex.: "TC") dividido em partes iguais entre as
     // funcionarias definidas em filiais.azul_rateio. A vendedora recebe so a parte dela.
