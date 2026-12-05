@@ -1869,6 +1869,13 @@ async function bonusTotaisLoja(mes,ano){
   }catch(e){console.error('Total da loja:',e);}
   return por;
 }
+// Vendedora: o servidor devolve as metas bônus da loja só com o % atingido (sem R$ da loja)
+async function bonusPctVendedora(mes,ano){
+  try{
+    var j=await azulGet('vendas',{dataInicial:isoD(new Date(ano,mes-1,1)),dataFinal:isoD(new Date(ano,mes,0)),escopo:'loja_dia'});
+    return Array.isArray(j.bonus)?j.bonus:[];
+  }catch(e){console.error('Bônus da loja:',e);return [];}
+}
 // bonus: linhas de metas_bonus; porDia: total de vendas da LOJA por dia. Quando a loja bate, cada pessoa da loja ganha o prêmio.
 function bonusDaVendedora(bonus,porDia,mes,ano,filialId){
   var hojeIso=isoD(new Date()),mIni=ano+'-'+String(mes).padStart(2,'0')+'-01',mFim=isoD(new Date(ano,mes,0));
@@ -1878,12 +1885,12 @@ function bonusDaVendedora(bonus,porDia,mes,ano,filialId){
     if(b.filial_id&&filialId&&b.filial_id!==filialId)return;
     var ini=String(b.data_ini).slice(0,10),fim=String(b.data_fim).slice(0,10);
     if(fim<mIni||ini>mFim)return;
-    var vend=0;
-    Object.keys(porDia).forEach(function(di){if(di>=ini&&di<=fim)vend+=porDia[di]||0;});
-    var meta=Number(b.valor_meta),premio=Number(b.premio);
+    var vend=0,oculto=b.pct!=null;
+    if(oculto)vend=b.pct;else Object.keys(porDia).forEach(function(di){if(di>=ini&&di<=fim)vend+=porDia[di]||0;});
+    var meta=oculto?100:Number(b.valor_meta),premio=Number(b.premio);
     var st=vend>=meta?'ganhou':(hojeIso>fim?'perdeu':(hojeIso<ini?'futuro':'andamento'));
     if(st==='ganhou')ganho+=premio;else if(st==='andamento'||st==='futuro')possivel+=premio;
-    lista.push({b:b,vend:vend,meta:meta,premio:premio,st:st,ini:ini,fim:fim});
+    lista.push({b:b,vend:vend,meta:meta,premio:premio,st:st,ini:ini,fim:fim,oculto:oculto});
   });
   return {lista:lista,ganho:ganho,possivel:possivel};
 }
@@ -1895,12 +1902,12 @@ function htmlBonusVendedora(bd){
     var perc=Math.min(x.vend/x.meta*100,100);
     var per=x.ini===x.fim?bnBr(x.ini):bnBr(x.ini)+' a '+bnBr(x.fim);
     var cor=x.st==='ganhou'?'#00695C':x.st==='perdeu'?'#9E9E9E':'#E65100';
-    var msg=x.st==='ganhou'?'✅ A loja bateu! Você ganha '+fm(x.premio):x.st==='perdeu'?'Período encerrado sem bater':x.st==='futuro'?'Começa em '+bnBr(x.ini):'Faltam '+fi(x.meta-x.vend)+' para a loja bater';
+    var msg=x.st==='ganhou'?'✅ A loja bateu! Você ganha '+fm(x.premio):x.st==='perdeu'?'Período encerrado sem bater':x.st==='futuro'?'Começa em '+bnBr(x.ini):(x.oculto?'Faltam '+Math.max(0,Math.ceil(x.meta-x.vend))+'% para a loja bater':'Faltam '+fi(x.meta-x.vend)+' para a loja bater');
     h+='<div style="padding:10px 0;border-top:1px solid var(--bd)">'
       +'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'
       +'<div style="font-size:14px;font-weight:700">'+esc2(x.b.nome)+' <span style="font-weight:400;font-size:11px;color:var(--t2)">('+per+')</span></div>'
       +'<div style="font-size:15px;font-weight:800;color:'+cor+'">🎁 '+fm(x.premio)+'</div></div>'
-      +'<div style="font-size:12px;color:var(--t2);margin-top:2px">A loja precisa vender '+fi(x.meta)+' no período · a loja vendeu '+fi(x.vend)+'</div>'
+      +'<div style="font-size:12px;color:var(--t2);margin-top:2px">'+(x.oculto?'A loja está em '+Math.floor(x.vend)+'% da meta deste bônus':'A loja precisa vender '+fi(x.meta)+' no período · a loja vendeu '+fi(x.vend))+'</div>'
       +'<div class="pb" style="height:7px;margin-top:6px"><div class="pf" style="width:'+perc+'%;background:'+(x.st==='ganhou'?'#00897B':'#F9A825')+'"></div></div>'
       +'<div style="font-size:12px;font-weight:700;color:'+cor+';margin-top:4px">'+msg+'</div></div>';
   });
@@ -5705,10 +5712,8 @@ async function fMetas(){
     +'</div></div>';
 
   // ── META POR SEMANA ──
-  let bonusRows=[];
-  try{bonusRows=await gt('metas_bonus','?ativa=eq.true'+eid()+'&select=*&order=data_ini');}catch(e){console.error('Bônus:',e);}
-  if(!Array.isArray(bonusRows))bonusRows=[];
-  const bd=bonusDaVendedora(bonusRows,await bonusTotaisLoja(mS,aS),mS,aS,f.filial_id);
+  const bonusRows=await bonusPctVendedora(mS,aS);
+  const bd=bonusDaVendedora(bonusRows,{},mS,aS,f.filial_id);
   h+=htmlTotalGanhoMes(meta,v,bd);
   h+=htmlBonusVendedora(bd);
   h+=htmlMetaSemanal('Sua meta por semana',meta,vendasMes,pwV,mS,aS,{atual:cC(meta,v)});
