@@ -181,6 +181,23 @@ exports.handler = async function (event) {
           var d = String(v.data).slice(0, 10);
           porDia[d] = (porDia[d] || 0) + (Number(v.total_real_venda) || 0);
         });
+        if (claims.role === 'vendedora') {
+          // vendedora nao recebe valores em R$ da loja: so as metas bonus da loja dela com o % atingido
+          var svc = process.env.SUPABASE_SERVICE_KEY;
+          var sb = process.env.SUPABASE_URL || 'https://wkiwpszvhprjkilppdbr.supabase.co';
+          var hs = { apikey: svc, Authorization: 'Bearer ' + svc };
+          var rf = await fetch(sb + '/rest/v1/filiais?azul_filial=eq.' + encodeURIComponent(claims.fil) + '&select=id,empresa_id', { headers: hs });
+          var fr = rf.ok ? await rf.json() : [];
+          if (!fr[0]) throw new Error('filial');
+          var rb = await fetch(sb + '/rest/v1/metas_bonus?ativa=eq.true&empresa_id=eq.' + fr[0].empresa_id + '&or=(filial_id.is.null,filial_id.eq.' + fr[0].id + ')&select=id,nome,data_ini,data_fim,valor_meta,premio,filial_id', { headers: hs });
+          var bl = rb.ok ? await rb.json() : [];
+          var saida = (Array.isArray(bl) ? bl : []).map(function (b) {
+            var ini = String(b.data_ini).slice(0, 10), fim = String(b.data_fim).slice(0, 10), t = 0;
+            Object.keys(porDia).forEach(function (d) { if (d >= ini && d <= fim) t += porDia[d]; });
+            return { id: b.id, nome: b.nome, data_ini: ini, data_fim: fim, premio: b.premio, filial_id: b.filial_id, ativa: true, pct: Number(b.valor_meta) > 0 ? t / Number(b.valor_meta) * 100 : 0 };
+          });
+          return { statusCode: 200, headers: headers, body: JSON.stringify({ bonus: saida }) };
+        }
         var linhas = Object.keys(porDia).map(function (d) { return { data: d, total_real_venda: porDia[d], situacao_codigo: 1 }; });
         return { statusCode: 200, headers: headers, body: JSON.stringify({ vendas: linhas }) };
       } catch (e) {
