@@ -1924,6 +1924,7 @@ async function htmlBonusGestor(fils){
   var lista=await gt('metas_bonus','?select=*'+eid()+'&order=data_ini.desc');
   if(!Array.isArray(lista))lista=[];
   var nomeFil={};fils.forEach(function(f){nomeFil[f.id]=f.nome;});
+  window.BN_LISTA=lista;window.BN_EDIT=null;
   var h='<div class="card" style="border-top:3px solid #F9A825"><div class="ct2" style="color:#7B5800"><i class="ti ti-gift"></i>Metas bônus</div>'
     +'<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Prêmio em dinheiro para quem vender um valor num dia ou período. Aparece para as vendedoras e entra no total que elas ganham no mês.</div>';
   if(!lista.length)h+='<div class="em" style="margin-bottom:8px">Nenhuma meta bônus cadastrada.</div>';
@@ -1933,10 +1934,11 @@ async function htmlBonusGestor(fils){
       +'<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><strong style="font-size:14px">'+esc2(b.nome)+'</strong><strong style="color:#E65100">🎁 '+fm(b.premio)+'</strong></div>'
       +'<div style="font-size:12px;color:var(--t2)">'+per+' · vender '+fi(b.valor_meta)+' · '+(b.filial_id?esc2(nomeFil[b.filial_id]||'loja'):'todas as lojas')+(b.ativa?'':' · desativada')+'</div>'
       +'<div style="display:flex;gap:6px;margin-top:6px">'
+      +'<button class="btn bsm" onclick="bonusEditar('+b.id+')"><i class="ti ti-pencil"></i> Editar</button>'
       +'<button class="btn bsm" onclick="bonusAtivar('+b.id+','+(b.ativa?'false':'true')+')">'+(b.ativa?'Desativar':'Reativar')+'</button>'
       +'<button class="btn bsm" style="color:#E24B4A" onclick="bonusExcluir('+b.id+')">Excluir</button></div></div>';
   });
-  h+='<div style="border-top:1px solid var(--bd);margin-top:6px;padding-top:10px;font-size:13px;font-weight:700">Nova meta bônus</div>'
+  h+='<div id="bn-form" style="border-top:1px solid var(--bd);margin-top:6px;padding-top:10px;font-size:13px;font-weight:700"><span id="bn-tit">Nova meta bônus</span></div>'
     +'<div class="fi"><label>Nome</label><input type="text" id="bn-nome" placeholder="Ex.: Sábado de Natal"></div>'
     +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'
     +'<div class="fi"><label>De</label><input type="date" id="bn-ini"></div>'
@@ -1946,7 +1948,8 @@ async function htmlBonusGestor(fils){
     +'<div class="fi"><label>Loja</label><select id="bn-fil"><option value="">Todas as lojas</option>'
     +fils.map(function(f){return '<option value="'+f.id+'">'+esc2(f.nome)+'</option>';}).join('')+'</select></div>'
     +'<div id="bn-msg" style="font-size:12px;min-height:16px;margin:4px 0"></div>'
-    +'<button class="btn bp" style="width:100%;justify-content:center;min-height:44px" onclick="bonusCriar()"><i class="ti ti-plus"></i> Criar meta bônus</button></div>';
+    +'<button class="btn bp" id="bn-btn" style="width:100%;justify-content:center;min-height:44px" onclick="bonusCriar()"><i class="ti ti-plus"></i> Criar meta bônus</button>'
+    +'<button class="btn bsm" id="bn-cancel" style="width:100%;justify-content:center;min-height:40px;margin-top:6px;display:none" onclick="gMetaMes()">Cancelar edição</button></div>';
   return h;
 }
 async function bonusCriar(){
@@ -1961,10 +1964,34 @@ async function bonusCriar(){
   if(!(premio>0))return erro('Informe o valor do prêmio.');
   msg.textContent='Salvando...';msg.style.color='var(--t2)';
   try{
-    var r=await pt('metas_bonus',{empresa_id:EMP?EMP.id:null,nome:nome,data_ini:ini,data_fim:fim,valor_meta:meta,premio:premio,filial_id:fil?parseInt(fil,10):null,perfis:'vendedora',ativa:true});
-    if(!Array.isArray(r)||!r.length)return erro('Não foi possível salvar. Tente de novo.');
+    var dados={nome:nome,data_ini:ini,data_fim:fim,valor_meta:meta,premio:premio,filial_id:fil?parseInt(fil,10):null};
+    var r;
+    if(window.BN_EDIT){
+      r=await pk('metas_bonus','?id=eq.'+window.BN_EDIT,dados);
+      if(!Array.isArray(r))return erro('Não foi possível salvar. Tente de novo.');
+    }else{
+      dados.empresa_id=EMP?EMP.id:null;dados.perfis='vendedora';dados.ativa=true;
+      r=await pt('metas_bonus',dados);
+      if(!Array.isArray(r)||!r.length)return erro('Não foi possível salvar. Tente de novo.');
+    }
     gMetaMes();
   }catch(e){console.error(e);erro('Não foi possível salvar. Tente de novo.');}
+}
+function bonusEditar(id){
+  var b=(window.BN_LISTA||[]).filter(function(x){return x.id===id;})[0];
+  if(!b)return;
+  window.BN_EDIT=id;
+  document.getElementById('bn-nome').value=b.nome;
+  document.getElementById('bn-ini').value=String(b.data_ini).slice(0,10);
+  document.getElementById('bn-fim').value=String(b.data_fim).slice(0,10);
+  document.getElementById('bn-meta').value=fmtMeta(Number(b.valor_meta));
+  document.getElementById('bn-premio').value=fmtMeta(Number(b.premio));
+  document.getElementById('bn-fil').value=b.filial_id?String(b.filial_id):'';
+  document.getElementById('bn-tit').textContent='Editando: '+b.nome;
+  document.getElementById('bn-btn').innerHTML='<i class="ti ti-check"></i> Salvar alterações';
+  document.getElementById('bn-cancel').style.display='flex';
+  document.getElementById('bn-msg').textContent='';
+  var f=document.getElementById('bn-form');if(f&&f.scrollIntoView)f.scrollIntoView({behavior:'smooth',block:'start'});
 }
 async function bonusAtivar(id,ativa){try{await pk('metas_bonus','?id=eq.'+id,{ativa:ativa});}catch(e){console.error(e);}gMetaMes();}
 async function bonusExcluir(id){
