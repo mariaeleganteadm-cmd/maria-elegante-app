@@ -1713,7 +1713,7 @@ async function azulVendasComoLinhas(mes,ano){
     var fid=v._func||mapa[v.vendedor_codigo];
     if(!fid){
       nm.total+=val;nm.qtd++;
-      if(v._fil)nm.porFil[v._fil]=(nm.porFil[v._fil]||0)+val;
+      if(v._fil&&CODIGOS_SO_TOTAL.indexOf(Number(v.vendedor_codigo))>=0)nm.porFil[v._fil]=(nm.porFil[v._fil]||0)+val;
       var k=(v.vendedor_nome||'Sem nome')+' (cód. '+v.vendedor_codigo+')';
       nm.por[k]=(nm.por[k]||0)+val;
       return;
@@ -1724,7 +1724,8 @@ async function azulVendasComoLinhas(mes,ano){
   return rows;
 }
 
-// Vendas de códigos sem funcionária (ex.: quem saiu da empresa) entram no TOTAL da loja, sem ir para nenhuma pessoa
+// Códigos de quem saiu da empresa: as vendas entram só no TOTAL da loja, sem ir para nenhuma pessoa (401 = Natália, Três Corações)
+var CODIGOS_SO_TOTAL=[401];
 function semVinculoFil(filId){
   var n=AZUL.naoMapeado;if(!n||!n.porFil)return 0;
   if(filId)return n.porFil[filId]||0;
