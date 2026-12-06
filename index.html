@@ -1533,6 +1533,15 @@ function btnVoltar(){
   return '<button class="btn bsm" onclick="renderHome()" style="margin:4px 0 10px;min-height:44px;padding:0 16px;font-size:15px;font-weight:600"><i class="ti ti-arrow-left"></i> Voltar ao início</button>';
 }
 
+// Ao voltar para o app depois de um tempo em segundo plano, recarrega as telas de vendas/metas (dados da Azul)
+var APP_OCULTO_EM=0;
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden){APP_OCULTO_EM=Date.now();return;}
+  if(!APP_OCULTO_EM||Date.now()-APP_OCULTO_EM<60000)return;
+  APP_OCULTO_EM=0;
+  var tel=['g-metas','g-metames','g-painel','f-metas','r-painel','f-rel','g-mais'];
+  if(typeof S!=='undefined'&&S&&S.auth&&window.NAV_ATUAL&&tel.indexOf(window.NAV_ATUAL)>=0){navTo(window.NAV_ATUAL);}
+});
 async function navTo(id){
   window.NAV_ATUAL=id;
   AZUL.cache={};AZUL.pesos={}; // ao abrir uma aba, sempre busca as vendas de novo na Azul
