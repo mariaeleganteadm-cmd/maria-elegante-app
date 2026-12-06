@@ -1973,8 +1973,9 @@ async function htmlBonusGestor(fils){
         });
         return out;
       })()
-      +'<div style="display:flex;gap:6px;margin-top:6px">'
+      +'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">'
       +'<button class="btn bsm" onclick="bonusEditar('+b.id+')"><i class="ti ti-pencil"></i> Editar</button>'
+      +'<button class="btn bsm" onclick="bonusDuplicar('+b.id+')"><i class="ti ti-copy"></i> Duplicar</button>'
       +'<button class="btn bsm" onclick="bonusAtivar('+b.id+','+(b.ativa?'false':'true')+')">'+(b.ativa?'Desativar':'Reativar')+'</button>'
       +'<button class="btn bsm" style="color:#E24B4A" onclick="bonusExcluir('+b.id+')">Excluir</button></div></div>';
   });
@@ -2032,6 +2033,24 @@ function bonusEditar(id){
   document.getElementById('bn-cancel').style.display='flex';
   document.getElementById('bn-msg').textContent='';
   var f=document.getElementById('bn-form');if(f&&f.scrollIntoView)f.scrollIntoView({behavior:'smooth',block:'start'});
+}
+// Duplicar: copia os dados da meta para o formulário como NOVA meta; ela ajusta nome/datas e cria
+function bonusDuplicar(id){
+  var b=(window.BN_LISTA||[]).filter(function(x){return x.id===id;})[0];
+  if(!b)return;
+  window.BN_EDIT=null;
+  document.getElementById('bn-nome').value=b.nome;
+  document.getElementById('bn-ini').value=String(b.data_ini).slice(0,10);
+  document.getElementById('bn-fim').value=String(b.data_fim).slice(0,10);
+  document.getElementById('bn-meta').value=fmtMeta(Number(b.valor_meta));
+  document.getElementById('bn-premio').value=fmtMeta(Number(b.premio));
+  document.getElementById('bn-fil').value=b.filial_id?String(b.filial_id):'';
+  document.getElementById('bn-tit').textContent='Nova meta bônus (cópia de '+b.nome+') — ajuste nome e datas';
+  document.getElementById('bn-btn').innerHTML='<i class="ti ti-plus"></i> Criar meta bônus';
+  document.getElementById('bn-cancel').style.display='flex';
+  document.getElementById('bn-msg').textContent='';
+  var f=document.getElementById('bn-form');if(f&&f.scrollIntoView)f.scrollIntoView({behavior:'smooth',block:'start'});
+  var n=document.getElementById('bn-nome');if(n&&n.focus)n.focus();
 }
 async function bonusAtivar(id,ativa){try{await pk('metas_bonus','?id=eq.'+id,{ativa:ativa});}catch(e){console.error(e);}gMetaMes();}
 async function bonusExcluir(id){
