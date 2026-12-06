@@ -1694,24 +1694,26 @@ async function azulVendasComoLinhas(mes,ano){
   if(S&&S.tipo==='gestor'){
     var fils=await gt('filiais','?select=id,nome,azul_filial,azul_rateio'+eid());
     var tarefas=fils.filter(function(f){return f.azul_filial;}).map(function(f){
-      return function(){return azulVendasPeriodo(f.azul_filial,iniISO,fimISO).then(function(r){return ratearVendas(r,f.azul_rateio);});};
+      return function(){return azulVendasPeriodo(f.azul_filial,iniISO,fimISO).then(function(r){r.forEach(function(v){v._fil=f.id;});return ratearVendas(r,f.azul_rateio);});};
     });
     var rs=await azulLote(tarefas,2);
     rs.forEach(function(r){vendas=vendas.concat(r);});
   } else if(S&&S.tipo==='gerente'&&S.func&&S.func.filial_id){
     var fg=await gt('filiais','?id=eq.'+S.func.filial_id+'&select=azul_rateio');
     vendas=ratearVendas(await azulVendasPeriodo(null,iniISO,fimISO),fg.length?fg[0].azul_rateio:null);
+    vendas.forEach(function(v){v._fil=S.func.filial_id;});
   } else {
     // vendedora: o servidor já devolve a parte dela das vendas rateadas
     vendas=await azulVendasPeriodo(null,iniISO,fimISO,{rateio:'1'});
   }
-  var rows=[],nm={total:0,qtd:0,por:{}};
+  var rows=[],nm={total:0,qtd:0,por:{},porFil:{}};
   vendas.forEach(function(v){
     if(v.situacao_codigo!==1)return;
     var val=Number(v.total_real_venda)||0;
     var fid=v._func||mapa[v.vendedor_codigo];
     if(!fid){
       nm.total+=val;nm.qtd++;
+      if(v._fil)nm.porFil[v._fil]=(nm.porFil[v._fil]||0)+val;
       var k=(v.vendedor_nome||'Sem nome')+' (cód. '+v.vendedor_codigo+')';
       nm.por[k]=(nm.por[k]||0)+val;
       return;
@@ -1722,6 +1724,12 @@ async function azulVendasComoLinhas(mes,ano){
   return rows;
 }
 
+// Vendas de códigos sem funcionária (ex.: quem saiu da empresa) entram no TOTAL da loja, sem ir para nenhuma pessoa
+function semVinculoFil(filId){
+  var n=AZUL.naoMapeado;if(!n||!n.porFil)return 0;
+  if(filId)return n.porFil[filId]||0;
+  return Object.keys(n.porFil).reduce(function(s,k){return s+n.porFil[k];},0);
+}
 // Troca, nas linhas antigas, o mês escolhido pelas vendas da Azul. Se a Azul falhar, mantém as antigas e avisa.
 async function vendasMisturadas(antigas,mes,ano){
   AZUL.aviso='';AZUL.naoMapeado=null;
@@ -3414,7 +3422,7 @@ function filtrarFuncs(){
     let tv=0,tm=0,tc=0,n=0;
     document.querySelectorAll('.fc-item').forEach(el=>{
       if(el.style.display==='none')return;
-      tv+=parseFloat(el.dataset.v)||0;tm+=parseFloat(el.dataset.m)||0;tc+=parseFloat(el.dataset.co)||0;n++;
+      tv+=parseFloat(el.dataset.v)||0;tm+=parseFloat(el.dataset.m)||0;tc+=parseFloat(el.dataset.co)||0;if(!el.dataset.sv)n++;
     });
     document.getElementById('gm-tv').textContent=fi(tv);
     document.getElementById('gm-pg').textContent=pp(tm>0?tv/tm*100:0)+' da meta';
@@ -3520,7 +3528,7 @@ async function gMetas(){
   const mm={};metas.forEach(m=>mm[m.func_id]=parseFloat(m.valor));
   const dr=dR(mS,aS);
   const vendedoras=funcs.filter(f=>f.perfil==='vendedora'||f.perfil==='gerente');
-  const tV=vendedoras.reduce((s,f)=>s+(tot[f.id]||0),0),tM=vendedoras.reduce((s,f)=>s+(mm[f.id]||0),0),tC=vendedoras.reduce((s,f)=>s+cC(mm[f.id]||0,tot[f.id]||0),0),pG=tM>0?tV/tM*100:0;
+  const tV=vendedoras.reduce((s,f)=>s+(tot[f.id]||0),0)+semVinculoFil(null),tM=vendedoras.reduce((s,f)=>s+(mm[f.id]||0),0),tC=vendedoras.reduce((s,f)=>s+cC(mm[f.id]||0,tot[f.id]||0),0),pG=tM>0?tV/tM*100:0;
   let h='<div class="h1">Vendas e Metas</div>'+mSel('gMetas()')
     +'<div style="display:flex;gap:8px;margin-bottom:8px;align-items:center">'
     +'<div style="flex:1;display:flex;align-items:center;gap:8px;background:#fff;border:1.5px solid var(--bd);border-radius:10px;padding:10px 14px">'
@@ -3541,6 +3549,16 @@ async function gMetas(){
       +'</div>';
   });
   
+
+  // vendas de códigos sem funcionária (ex-funcionárias): contam no total da loja
+  fils.forEach(function(fl){
+    var sv=semVinculoFil(fl.id);
+    if(!(sv>0))return;
+    h+='<div class="fc fc-item" data-sv="1" data-nome="outros códigos sem funcionária" data-filial="'+fl.id+'" data-v="'+sv+'" data-m="0" data-co="0">'
+      +'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div><div style="font-weight:700;font-size:14px">Outras vendas da loja <span class="fp">'+esc2(fl.nome)+'</span></div>'
+      +'<div style="font-size:11px;color:var(--t2);margin-top:2px">Códigos sem funcionária (ex.: quem saiu da empresa) · entram no total da loja</div></div>'
+      +'<span style="font-size:16px;font-weight:700">'+fi(sv)+'</span></div></div>';
+  });
 
   // ── CARD HISTÓRICO DE LANÇAMENTOS COM FILTROS ──
   h+='<div class="card" style="margin-top:4px">'
@@ -5019,7 +5037,7 @@ async function gMais(filtroFil){
   const tot={};vendasMes.forEach(v=>{tot[v.func_id]=(tot[v.func_id]||0)+parseFloat(v.valor)});
   const mm={};metas.forEach(m=>mm[m.func_id]=parseFloat(m.valor));
 
-  const tV=vendsFiltro.reduce((s,f)=>s+(tot[f.id]||0),0);
+  const tV=vendsFiltro.reduce((s,f)=>s+(tot[f.id]||0),0)+semVinculoFil(filSel);
   const tM=vendsFiltro.reduce((s,f)=>s+(mm[f.id]||0),0);
   const dr=dR(mS,aS),dp=dP(mS,aS),dt2=dT(mS,aS);
   const mediaDia=dp>0?tV/dp:0;
@@ -5399,7 +5417,7 @@ async function gGerente(){
   }
 
   // Totais da filial
-  const tV=funcs.reduce((s,f)=>s+(tot[f.id]||0),0);
+  const tV=funcs.reduce((s,f)=>s+(tot[f.id]||0),0)+semVinculoFil(f.filial_id);
   const tM=funcs.reduce((s,f)=>s+(mm[f.id]||0),0);
   const pG=tM>0?tV/tM*100:0;
   const tMetaHoje=funcs.reduce((s,f)=>s+metaHoje(f.id),0);
