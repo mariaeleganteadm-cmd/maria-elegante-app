@@ -968,6 +968,12 @@ async function authIniciarSessao(j){
   authSalvar(j);
   if(!AUTH.uid){var ur=await authReq('user','GET',null,AUTH.at);AUTH.uid=ur.j&&ur.j.id;}
   var rows=await gt('funcionarias','?auth_user_id=eq.'+AUTH.uid+'&ativa=eq.true&select=*');
+  if(!Array.isArray(rows)){
+    // O banco recusou a consulta (não é falta de liberação): costuma ser versão antiga do app guardada no celular
+    authLimpar();
+    authMsgErro('Não foi possível confirmar seu acesso. Feche o app, abra de novo e tente outra vez. Se continuar, avise a gestora.');
+    return false;
+  }
   if(!rows.length){
     authLimpar();
     authMsgErro('Seu acesso ainda não foi liberado. Fale com a gestora.');
