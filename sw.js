@@ -1,5 +1,5 @@
 // ── Service Worker — Maria Elegante ──
-const CACHE_NAME = 'maria-elegante-v3';
+const CACHE_NAME = 'maria-elegante-v4';
 
 // Arquivos essenciais para funcionar offline
 const CACHE_URLS = [
@@ -33,6 +33,13 @@ self.addEventListener('activate', event => {
     })
   );
   self.clients.claim();
+  // Celulares com versão antiga do app aberta: recarrega para pegar a versão nova
+  // (versões antigas usavam a chave pública e hoje o banco recusa).
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window' }).then(cs =>
+      Promise.all(cs.map(c => (c.navigate ? c.navigate(c.url).catch(() => {}) : null)))
+    )
+  );
 });
 
 // Fetch — estratégia: Network First para dados, Cache First para assets
