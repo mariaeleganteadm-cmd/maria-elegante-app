@@ -2014,8 +2014,72 @@ async function htmlBonusGestor(fils){
     +fils.map(function(f){return '<option value="'+f.id+'">'+esc2(f.nome)+'</option>';}).join('')+'</select></div>'
     +'<div id="bn-msg" style="font-size:12px;min-height:16px;margin:4px 0"></div>'
     +'<button class="btn bp" id="bn-btn" style="width:100%;justify-content:center;min-height:44px" onclick="bonusCriar()"><i class="ti ti-plus"></i> Criar meta bônus</button>'
-    +'<button class="btn bsm" id="bn-cancel" style="width:100%;justify-content:center;min-height:40px;margin-top:6px;display:none" onclick="gMetaMes()">Cancelar edição</button></div>';
+    +'<button class="btn bsm" id="bn-cancel" style="width:100%;justify-content:center;min-height:40px;margin-top:6px;display:none" onclick="gMetaMes()">Cancelar edição</button></div>'
+    // ── VÁRIOS DIAS DE UMA VEZ ──
+    +'<div style="border-top:1px solid var(--bd);margin-top:14px;padding-top:10px">'
+    +'<button class="btn bsm" style="width:100%;justify-content:center;min-height:44px" onclick="bnLoteAbrir()"><i class="ti ti-calendar-plus"></i> Lançar vários dias de uma vez</button>'
+    +'<div id="bn-lote" style="display:none;margin-top:10px">'
+    +'<div class="fi"><label>Nome base (o dia é acrescentado)</label><input type="text" id="bl-nome" placeholder="Ex.: Meta do dia"></div>'
+    +'<div class="fi"><label>Loja</label><select id="bl-fil"><option value="">Todas as lojas</option>'
+    +fils.map(function(f){return '<option value="'+f.id+'">'+esc2(f.nome)+'</option>';}).join('')+'</select></div>'
+    +'<label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:6px 0"><input type="checkbox" id="bl-igual" checked onchange="bnLoteIgual()" style="width:20px;height:20px"> Mesmo prêmio em todos os dias</label>'
+    +'<div class="fi" id="bl-premio-box"><label>Prêmio p/ cada (R$)</label><input type="text" inputmode="numeric" id="bl-premio" placeholder="R$ 0,00" onkeydown="return metaKey(event)" oninput="maskMeta(this)"></div>'
+    +'<div id="bl-rows"></div>'
+    +'<button class="btn bsm" style="width:100%;justify-content:center;min-height:40px;margin:6px 0" onclick="bnLoteAdd()"><i class="ti ti-plus"></i> Adicionar dia</button>'
+    +'<div id="bl-msg" style="font-size:12px;min-height:16px;margin:4px 0"></div>'
+    +'<button class="btn bp" style="width:100%;justify-content:center;min-height:44px" onclick="bonusCriarLote()"><i class="ti ti-check"></i> Criar todas as metas</button>'
+    +'</div></div>';
   return h;
+}
+// ── Lançar vários dias de uma vez ──
+var BL_N=0;
+function bnLoteAbrir(){
+  var b=document.getElementById('bn-lote');if(!b)return;
+  b.style.display=b.style.display==='none'?'block':'none';
+  if(b.style.display==='block'&&!document.getElementById('bl-rows').children.length){bnLoteAdd();bnLoteAdd();}
+}
+function bnLoteIgual(){
+  var ig=document.getElementById('bl-igual').checked;
+  document.getElementById('bl-premio-box').style.display=ig?'block':'none';
+  document.querySelectorAll('.bl-pw').forEach(function(e){e.style.display=ig?'none':'block';});
+}
+function bnLoteAdd(){
+  var i=++BL_N,ig=document.getElementById('bl-igual').checked;
+  var d=document.createElement('div');
+  d.id='bl-r-'+i;d.className='bl-row';d.style.cssText='border:1px solid var(--bd);border-radius:10px;padding:8px;margin-bottom:8px';
+  d.innerHTML='<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'
+    +'<div class="fi" style="margin:0"><label>Dia</label><input type="date" class="bl-d"></div>'
+    +'<div class="fi" style="margin:0"><label>Loja vender (R$)</label><input type="text" inputmode="numeric" class="bl-v" placeholder="R$ 0,00" onkeydown="return metaKey(event)" oninput="maskMeta(this)"></div>'
+    +'<div class="fi bl-pw" style="margin:0;display:'+(ig?'none':'block')+'"><label>Prêmio (R$)</label><input type="text" inputmode="numeric" class="bl-p" placeholder="R$ 0,00" onkeydown="return metaKey(event)" oninput="maskMeta(this)"></div>'
+    +'<div style="display:flex;align-items:flex-end"><button class="btn bsm" style="min-height:40px" onclick="bnLoteDel('+i+')"><i class="ti ti-trash"></i> Tirar</button></div></div>';
+  document.getElementById('bl-rows').appendChild(d);
+}
+function bnLoteDel(i){var e=document.getElementById('bl-r-'+i);if(e)e.parentNode.removeChild(e);}
+async function bonusCriarLote(){
+  var msg=document.getElementById('bl-msg');
+  function erro(t){msg.textContent='❌ '+t;msg.style.color='#E24B4A';}
+  var base=document.getElementById('bl-nome').value.trim(),fil=document.getElementById('bl-fil').value;
+  var ig=document.getElementById('bl-igual').checked,premioG=parseMeta(document.getElementById('bl-premio').value);
+  if(!base)return erro('Dê um nome base para as metas.');
+  if(ig&&!(premioG>0))return erro('Informe o valor do prêmio.');
+  var rows=document.querySelectorAll('#bl-rows .bl-row'),dados=[],vistos={};
+  if(!rows.length)return erro('Adicione pelo menos um dia.');
+  for(var k=0;k<rows.length;k++){
+    var r=rows[k],dia=r.querySelector('.bl-d').value,v=parseMeta(r.querySelector('.bl-v').value);
+    var pr=ig?premioG:parseMeta(r.querySelector('.bl-p').value),n=k+1;
+    if(!dia)return erro('Dia '+n+': escolha a data.');
+    if(vistos[dia])return erro('A data '+bnBr(dia)+' está repetida.');
+    vistos[dia]=1;
+    if(!(v>0))return erro('Dia '+n+': informe quanto a loja precisa vender.');
+    if(!(pr>0))return erro('Dia '+n+': informe o valor do prêmio.');
+    dados.push({nome:base+' '+bnBr(dia).slice(0,5),data_ini:dia,data_fim:dia,valor_meta:v,premio:pr,filial_id:fil?parseInt(fil,10):null,empresa_id:EMP?EMP.id:null,perfis:'vendedora',ativa:true});
+  }
+  msg.textContent='Salvando '+dados.length+' metas...';msg.style.color='var(--t2)';
+  try{
+    var res=await pt('metas_bonus',dados);
+    if(!Array.isArray(res)||res.length!==dados.length)return erro('Não foi possível salvar todas. Confira a lista e tente de novo.');
+    gMetaMes();
+  }catch(e){console.error(e);erro('Não foi possível salvar. Tente de novo.');}
 }
 async function bonusCriar(){
   var nome=document.getElementById('bn-nome').value.trim(),ini=document.getElementById('bn-ini').value,fim=document.getElementById('bn-fim').value;
