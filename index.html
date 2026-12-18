@@ -1553,9 +1553,10 @@ async function pgHoras(){
   box.innerHTML='<div class="ld"><i class="ti ti-loader"></i>Buscando vendas na Azul...</div>';
   try{
     var rs=await azulLote((PG.alvo||[]).map(function(f){return function(){return azulVendasPeriodo(f.azul_filial,ini,fim);};}),2);
-    var hr={},tot=0,nv=0,semHora=0;
+    var hr={},tot=0,nv=0,semHora=0,amostra=null;
     rs.forEach(function(arr){arr.forEach(function(v){
       if(v.situacao_codigo!==1)return;
+      if(!amostra)amostra=v;
       var val=Number(v.total_real_venda)||0,mt=/[T ](\d{2}):(\d{2})/.exec(String(v.data));
       tot+=val;nv++;
       if(!mt){semHora++;return;}
@@ -1567,7 +1568,7 @@ async function pgHoras(){
     var comHora=nv-semHora;
     var zero=chaves.length===1&&chaves[0]===0;
     if(!nv){box.innerHTML='<div style="font-size:13px;color:var(--t2)">Sem vendas na Azul nesse período.</div>';return;}
-    if(!chaves.length||zero){box.innerHTML='<div style="font-size:13px;color:var(--t2)">A Azul não informa o horário das vendas neste período ('+nv+' vendas, '+fi(tot)+'), então não dá para separar por hora.</div>';return;}
+    if(!chaves.length||zero){box.innerHTML='<div style="font-size:13px;color:var(--t2)">A Azul não informa o horário das vendas neste período ('+nv+' vendas, '+fi(tot)+'), então não dá para separar por hora.</div>'+(amostra?'<div style="font-size:11px;color:var(--t2);margin-top:6px;word-break:break-all">Exemplo de venda recebida: data = '+esc2(String(amostra.data))+' · campos: '+esc2(Object.keys(amostra).join(', '))+'</div>':'');return;}
     var maxV=0;chaves.forEach(function(k){maxV=Math.max(maxV,hr[k].v);});
     var top=chaves.slice().sort(function(x,y){return hr[y].v-hr[x].v;}).slice(0,3);
     var h2='<div style="font-size:12px;color:var(--t2);margin-bottom:6px">'+brD(ini)+' a '+brD(fim)+' · '+nv+' vendas · '+fi(tot)+(semHora?' · '+semHora+' sem horário':'')+'</div>'
