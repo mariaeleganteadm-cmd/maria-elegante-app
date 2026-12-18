@@ -1532,7 +1532,56 @@ async function gPainel(){
     }
     h+='</div>';
   }
+  // horários de maior venda (período livre, padrão: ano anterior)
+  PG.alvo=alvo;
+  var hi,hf;
+  if(m===12){hi=(a-1)+'-12-20';hf=(a-1)+'-12-24';}
+  else{hi=isoD(pgLyDate(ini,'data'));hf=isoD(pgLyDate(fimM,'data'));}
+  h+='<div class="card" style="border-top:3px solid #F57C00"><div class="ct2"><i class="ti ti-clock"></i>Horários de maior venda</div>'
+    +'<div style="font-size:12px;color:var(--t2);margin-bottom:8px">Escolha o período (por padrão, o ano anterior) e veja em quais horas a loja mais vende.</div>'
+    +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px"><div class="fi"><label>De</label><input type="date" id="ph-ini" value="'+hi+'"></div>'
+    +'<div class="fi"><label>Até</label><input type="date" id="ph-fim" value="'+hf+'"></div></div>'
+    +'<button class="btn bp" style="width:100%;justify-content:center;min-height:44px" onclick="pgHoras()"><i class="ti ti-search"></i> Ver horários</button>'
+    +'<div id="ph-res" style="margin-top:10px"></div></div>';
   document.getElementById('ct').innerHTML=h;
+}
+
+// Vendas por hora do dia (a hora vem do campo data da Azul)
+async function pgHoras(){
+  var box=document.getElementById('ph-res'),ini=document.getElementById('ph-ini').value,fim=document.getElementById('ph-fim').value;
+  if(!ini||!fim||fim<ini){box.innerHTML='<div style="color:#E24B4A;font-size:13px">Escolha as datas (a final não pode ser antes da inicial).</div>';return;}
+  box.innerHTML='<div class="ld"><i class="ti ti-loader"></i>Buscando vendas na Azul...</div>';
+  try{
+    var rs=await azulLote((PG.alvo||[]).map(function(f){return function(){return azulVendasPeriodo(f.azul_filial,ini,fim);};}),2);
+    var hr={},tot=0,nv=0,semHora=0;
+    rs.forEach(function(arr){arr.forEach(function(v){
+      if(v.situacao_codigo!==1)return;
+      var val=Number(v.total_real_venda)||0,mt=/[T ](\d{2}):(\d{2})/.exec(String(v.data));
+      tot+=val;nv++;
+      if(!mt){semHora++;return;}
+      var h2=parseInt(mt[1],10);
+      if(!hr[h2])hr[h2]={v:0,n:0};
+      hr[h2].v+=val;hr[h2].n++;
+    });});
+    var chaves=Object.keys(hr).map(Number).sort(function(x,y){return x-y;});
+    var comHora=nv-semHora;
+    var zero=chaves.length===1&&chaves[0]===0;
+    if(!nv){box.innerHTML='<div style="font-size:13px;color:var(--t2)">Sem vendas na Azul nesse período.</div>';return;}
+    if(!chaves.length||zero){box.innerHTML='<div style="font-size:13px;color:var(--t2)">A Azul não informa o horário das vendas neste período ('+nv+' vendas, '+fi(tot)+'), então não dá para separar por hora.</div>';return;}
+    var maxV=0;chaves.forEach(function(k){maxV=Math.max(maxV,hr[k].v);});
+    var top=chaves.slice().sort(function(x,y){return hr[y].v-hr[x].v;}).slice(0,3);
+    var h2='<div style="font-size:12px;color:var(--t2);margin-bottom:6px">'+brD(ini)+' a '+brD(fim)+' · '+nv+' vendas · '+fi(tot)+(semHora?' · '+semHora+' sem horário':'')+'</div>'
+      +'<div style="background:#FFF3E0;border-radius:10px;padding:10px;margin-bottom:8px;font-size:13px"><strong>Maiores horários:</strong> '
+      +top.map(function(k,i){return (i+1)+'º '+String(k).padStart(2,'0')+'h ('+Math.round(hr[k].v/tot*100)+'%)';}).join(' · ')+'</div>';
+    chaves.forEach(function(k){
+      var o=hr[k],pc=tot>0?o.v/tot*100:0,pico=top.indexOf(k)>=0;
+      h2+='<div style="padding:6px 0;border-top:1px solid var(--bd)"><div style="display:flex;justify-content:space-between;font-size:13px;gap:8px">'
+        +'<span><strong>'+String(k).padStart(2,'0')+'h</strong> <span style="font-size:11px;color:var(--t2)">'+o.n+' vendas</span></span>'
+        +'<span><strong>'+fi(o.v)+'</strong> <span style="color:var(--t2);font-size:12px">'+pc.toFixed(1).replace('.',',')+'%</span></span></div>'
+        +'<div style="height:6px;background:#ECEFF1;border-radius:3px;margin-top:4px;overflow:hidden"><div style="height:6px;width:'+(o.v/maxV*100)+'%;background:'+(pico?'#F57C00':'#00897B')+'"></div></div></div>';
+    });
+    box.innerHTML=h2;
+  }catch(e){console.error('Horários:',e);box.innerHTML='<div style="color:#E24B4A;font-size:13px">Não foi possível buscar as vendas na Azul. Tente de novo.</div>';}
 }
 
 function btnVoltar(){
