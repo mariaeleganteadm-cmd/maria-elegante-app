@@ -864,6 +864,74 @@ async function hol(acao,dados){
 
 // Arquivos anexados aos documentos: ficam num bucket privado e só passam pela função do
 // servidor, que confere se o documento é da pessoa logada. Retorna {ok, j}.
+// DOCLOTE-BLOCO-INICIO
+// ── Documentos em lote: vários arquivos de uma vez, cada um para UMA funcionária ──
+// O destino é sugerido pelo nome do arquivo e (PDF) pelo texto, mas nada é enviado sem a gestora conferir:
+// toda sugestão precisa de confirmação, e arquivo sem destino certo fica de fora até ela escolher.
+var DL_MIMES={pdf:'application/pdf',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',
+  docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+var DL_MAX_ARQUIVOS=60;
+var DL_MAX_BYTES=15*1024*1024;
+
+function dlExt(nome){return (String(nome||'').split('.').pop()||'').toLowerCase();}
+function dlSemExt(nome){var n=String(nome||'');var i=n.lastIndexOf('.');return i>0?n.slice(0,i):n;}
+
+// Funcionárias cujo nome (todas as palavras) aparece, como palavra inteira, no texto.
+function dlCandidatas(textoNorm,funcs){
+  var tp=' '+textoNorm+' ',out=[];
+  funcs.forEach(function(f){
+    var tf=hlNorm(f.nome).split(' ').filter(Boolean);
+    if(tf.length&&tf.every(function(w){return tp.indexOf(' '+w+' ')>=0;}))out.push({f:f,tf:tf,n:tf.length});
+  });
+  return out;
+}
+// Só devolve uma funcionária quando as outras candidatas estão TODAS contidas nela
+// ("Debora" dentro de "Debora Renata"). "Ana" e "Maria Clara" juntas é dúvida de verdade.
+function dlEscolher(textoNorm,funcs){
+  var c=dlCandidatas(textoNorm,funcs).sort(function(a,b){return b.n-a.n;});
+  if(!c.length)return {func_id:null,candidatos:[],motivo:''};
+  var ids=c.map(function(x){return x.f.id;}),melhor=c[0];
+  var unica=c.every(function(x,i){return i===0||(x.n<melhor.n&&x.tf.every(function(w){return melhor.tf.indexOf(w)>=0;}));});
+  if(!unica)return {func_id:null,candidatos:ids,motivo:'mais de uma funcionária combina'};
+  return {func_id:melhor.f.id,candidatos:ids,motivo:''};
+}
+// nome do arquivo manda; o texto do PDF só sugere quando o nome não diz nada; se discordam, ninguém é pré-selecionada
+function dlCombinar(porNome,porTexto){
+  if(porNome.func_id&&porTexto.func_id&&porNome.func_id!==porTexto.func_id)
+    return {func_id:null,origem:'',motivo:'o nome do arquivo e o texto do PDF indicam pessoas diferentes',candidatos:[porNome.func_id,porTexto.func_id]};
+  if(porNome.func_id)return {func_id:porNome.func_id,origem:'nome',motivo:porTexto.func_id?'nome do arquivo e texto do PDF conferem':'nome do arquivo',candidatos:porNome.candidatos};
+  if(porNome.candidatos.length)return {func_id:null,origem:'',motivo:porNome.motivo,candidatos:porNome.candidatos};
+  if(porTexto.func_id)return {func_id:porTexto.func_id,origem:'texto',motivo:'só o texto do PDF indica; confira',candidatos:porTexto.candidatos};
+  return {func_id:null,origem:'',motivo:porTexto.motivo||'',candidatos:porTexto.candidatos};
+}
+function dlMontarItem(i,nome,tamanho,funcs,textoPdf){
+  var it={i:i,nome:nome,tamanho:tamanho,ext:dlExt(nome),func_id:null,origem:'',motivo:'',candidatos:[],confirmado:false,ignorar:false,erro:'',status:'',textoLido:!!textoPdf};
+  if(!DL_MIMES[it.ext]){it.erro='tipo de arquivo não permitido (use PDF, imagem, Word ou Excel)';it.ignorar=true;return it;}
+  if(tamanho>DL_MAX_BYTES){it.erro='maior que 15 MB';it.ignorar=true;return it;}
+  if(tamanho<=0){it.erro='arquivo vazio';it.ignorar=true;return it;}
+  var porNome=dlEscolher(hlNorm(dlSemExt(nome)),funcs);
+  var porTexto=textoPdf?dlEscolher(hlNorm(textoPdf),funcs):{func_id:null,candidatos:[],motivo:''};
+  var c=dlCombinar(porNome,porTexto);
+  it.func_id=c.func_id;it.origem=c.origem;it.motivo=c.motivo;it.candidatos=c.candidatos;
+  return it;
+}
+// Erros que impedem enviar (lista vazia = pode enviar).
+function dlValidar(itens,nomeDoc){
+  var erros=[],incluidos=0;
+  if(!String(nomeDoc||'').trim())erros.push('Digite o nome do documento.');
+  itens.forEach(function(it){
+    if(it.ignorar||it.status==='ok')return;
+    if(!it.func_id){erros.push('"'+it.nome+'": escolha a funcionária ou marque "Não enviar".');return;}
+    if((it.origem==='nome'||it.origem==='texto')&&!it.confirmado){erros.push('"'+it.nome+'": confirme a sugestão (ou escolha outra funcionária).');return;}
+    incluidos++;
+  });
+  var jaOk=itens.filter(function(it){return it.status==='ok';}).length;
+  if(!incluidos&&!jaOk&&!erros.length)erros.push('Nenhum arquivo selecionado para envio.');
+  return erros;
+}
+// DOCLOTE-BLOCO-FIM
+
 async function docArq(acao,dados){
   try{
     var tk=await authToken();
@@ -4597,6 +4665,13 @@ async function gDocs(){
       +'<div class="fi"><label>Arquivo (opcional) — PDF, imagem, Word ou Excel, até 15 MB</label><input type="file" id="dar" accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.xlsx"></div>'
       +'<label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:14px;cursor:pointer"><input type="checkbox" id="dxa" checked> Exige assinatura da vendedora</label>'
       +'<button class="btn bp" id="denv" onclick="envD()"><i class="ti ti-send"></i> Enviar</button></div>'
+      +'<div class="card"><h3 style="font-size:15px;font-weight:700;margin-bottom:4px">Enviar vários arquivos, um para cada vendedora</h3>'
+      +'<div style="font-size:12px;color:var(--t2);margin-bottom:10px">Cada arquivo vai só para a vendedora escolhida. O app sugere pelo nome do arquivo e pelo texto do PDF, e você confere antes de enviar.</div>'
+      +'<div class="fi"><label>Nome do documento (o mesmo para todos)</label><input id="dl-nome" placeholder="Ex: Advertência"></div>'
+      +'<div class="fi"><label>Tipo</label><select id="dl-tipo"><option value="ponto">Folha de Ponto</option><option value="holerite">Holerite</option><option value="outro" selected>Outro</option></select></div>'
+      +'<label style="display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:14px;cursor:pointer"><input type="checkbox" id="dl-xa" checked> Exige assinatura da vendedora</label>'
+      +'<div class="fi"><label>Arquivos (PDF, imagem, Word ou Excel, até 15 MB cada)</label><input type="file" id="dl-arqs" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.xlsx" onchange="dlLer(this)"></div>'
+      +'<div id="dl-box" style="display:none"></div></div>'
       +'<div class="h1" style="margin-top:4px">Enviados</div>';
 
     docs.forEach(function(d){
@@ -5094,6 +5169,169 @@ window.hlConfirmar=async function(){
     if(enviados.length){hol('descartar',{paths:enviados});}
     P.salvando=false;
     box.innerHTML='❌ '+hlEsc(e.message||e)+'<br><button class="btn" style="margin-top:8px" onclick="hlMostrarConferencia()">Voltar à conferência</button>';
+  }
+};
+
+// ── Documentos em lote: ler os arquivos, conferir com a gestora e enviar um por funcionária ──
+window.dlLer=async function(input){
+  var arquivos=Array.prototype.slice.call(input.files||[]);
+  input.value='';
+  var box=document.getElementById('dl-box');
+  if(!box||!arquivos.length)return;
+  box.style.display='block';
+  box.style.textAlign='center';
+  if(arquivos.length>DL_MAX_ARQUIVOS){box.innerHTML='Escolha no máximo '+DL_MAX_ARQUIVOS+' arquivos por vez.';return;}
+  try{
+    box.innerHTML='<i class="ti ti-loader ti-spin"></i> Lendo os arquivos...';
+    var funcs=await gt('funcionarias','?ativa=eq.true&login=neq.admin'+eid()+'&select=id,nome,filial_id&order=nome.asc');
+    var itens=[];
+    for(var i=0;i<arquivos.length;i++){
+      var a=arquivos[i];
+      box.innerHTML='<i class="ti ti-loader ti-spin"></i> Lendo o arquivo '+(i+1)+' de '+arquivos.length+'...';
+      var texto='';
+      if(dlExt(a.name)==='pdf'&&a.size>0&&a.size<=DL_MAX_BYTES){
+        try{texto=(await hlExtrairPaginas(await a.arrayBuffer())).join(' ');}catch(e){texto='';}
+      }
+      itens.push(dlMontarItem(i,a.name,a.size,funcs,texto));
+    }
+    window._dlPlano={itens:itens,funcs:funcs,arquivos:arquivos,salvando:false};
+    window.dlMostrar();
+  }catch(e){
+    console.error(e);
+    box.innerHTML='❌ Não foi possível ler os arquivos: '+hlEsc(e.message||e);
+  }
+};
+
+window.dlMostrar=function(){
+  var P=window._dlPlano,box=document.getElementById('dl-box');
+  if(!P||!box)return;
+  box.style.display='block';
+  box.style.textAlign='left';
+  var nomeDoc=(document.getElementById('dl-nome')||{}).value||'';
+  var erros=dlValidar(P.itens,nomeDoc);
+  var nomeDe=function(id){var f=P.funcs.filter(function(x){return x.id===id;})[0];return f?f.nome:'';};
+  var h='<div style="font-weight:700;font-size:14px;margin-bottom:4px">Confira antes de enviar</div>'
+    +'<div style="font-size:12px;color:var(--t2);margin-bottom:8px">Cada arquivo vai só para a vendedora escolhida.</div>';
+  var sugNome=P.itens.filter(function(it){return !it.ignorar&&it.status!=='ok'&&it.origem==='nome'&&!it.confirmado;});
+  if(sugNome.length>1){
+    h+='<button class="btn" style="width:100%;justify-content:center;margin-bottom:8px" onclick="dlConfirmarNomes()"><i class="ti ti-checks"></i> Confirmar as '+sugNome.length+' sugestões pelo nome do arquivo</button>';
+  }
+  P.itens.forEach(function(it,k){
+    var cor='var(--t2)',st='',botao='';
+    if(it.status==='ok'){cor='var(--gd)';st='Enviado para '+hlEsc(nomeDe(it.func_id))+'.';}
+    else if(it.erro){cor='#E24B4A';st='Fora do envio: '+hlEsc(it.erro)+'.';}
+    else if(it.ignorar){st='Não será enviado.';}
+    else if(it.origem==='manual'){cor='var(--td)';st='Escolhida por você.';}
+    else if((it.origem==='nome'||it.origem==='texto')&&it.confirmado){cor='var(--gd)';st='Confirmada por você.';}
+    else if(it.origem==='nome'||it.origem==='texto'){
+      cor='#B26A00';st='Sugestão ('+hlEsc(it.motivo)+'). Confira se é a pessoa certa.';
+      botao='<button class="btn bp" style="margin-top:6px;font-size:12px;padding:7px 12px" onclick="dlConfirmarUm('+k+')"><i class="ti ti-check"></i> Confirmar: '+hlEsc(nomeDe(it.func_id))+'</button>';
+    }
+    else{
+      cor='#E24B4A';st=(it.motivo?hlEsc(it.motivo.charAt(0).toUpperCase()+it.motivo.slice(1))+'. ':'Não achei o nome de nenhuma vendedora. ')+'Escolha a funcionária.';
+      if(it.candidatos&&it.candidatos.length)st+=' Possíveis: '+hlEsc(it.candidatos.map(nomeDe).join(', '))+'.';
+    }
+    if(it.status&&it.status!=='ok')st+=' <b>'+hlEsc(it.status)+'</b>';
+    var opts='<option value=""'+((!it.func_id&&!it.ignorar)?' selected':'')+'>— escolher —</option>';
+    P.funcs.forEach(function(f){opts+='<option value="'+f.id+'"'+((it.func_id===f.id&&!it.ignorar)?' selected':'')+'>'+hlEsc(f.nome)+'</option>';});
+    opts+='<option value="-1"'+(it.ignorar?' selected':'')+'>Não enviar este arquivo</option>';
+    var travado=it.status==='ok'||!!it.erro||P.salvando;
+    h+='<div style="padding:10px 0;border-top:1px solid var(--bd)">'
+      +'<div style="font-weight:700;font-size:13px;word-break:break-word">'+hlEsc(it.nome)+'</div>'
+      +'<div style="font-size:11px;color:var(--t2);margin-bottom:6px">'+Math.max(1,Math.round(it.tamanho/1024))+' KB</div>'
+      +'<select style="width:100%;padding:9px;border:1px solid var(--bd);border-radius:8px;font-size:14px"'+(travado?' disabled':'')+' onchange="dlTrocar('+k+',this.value)">'+opts+'</select>'
+      +'<div style="font-size:11px;color:'+cor+';margin-top:4px">'+st+'</div>'+botao+'</div>';
+  });
+  var porFunc={};
+  P.itens.forEach(function(it){if(!it.ignorar&&it.status!=='ok'&&it.func_id){porFunc[it.func_id]=(porFunc[it.func_id]||0)+1;}});
+  var varios=Object.keys(porFunc).filter(function(k){return porFunc[k]>1;});
+  if(varios.length){
+    h+='<div style="border-top:1px solid var(--bd);padding-top:8px;font-size:12px;color:var(--t2)">'
+      +varios.map(function(k){return hlEsc(nomeDe(parseInt(k,10)))+' receberá '+porFunc[k]+' arquivos.';}).join('<br>')+'</div>';
+  }
+  if(erros.length){
+    h+='<div style="border-top:1px solid var(--bd);padding-top:8px;margin-top:6px;font-size:12px;color:#E24B4A">'+erros.map(function(e){return '• '+hlEsc(e);}).join('<br>')+'</div>';
+  }
+  h+='<div style="display:flex;gap:8px;margin-top:12px">'
+    +'<button class="btn" style="flex:1;justify-content:center"'+(P.salvando?' disabled':'')+' onclick="dlCancelar()">Cancelar</button>'
+    +'<button class="btn bp" style="flex:2;justify-content:center"'+((erros.length||P.salvando)?' disabled':'')+' onclick="dlEnviar()"><i class="ti ti-send"></i> Enviar</button>'
+    +'</div>';
+  box.innerHTML=h;
+};
+
+window.dlTrocar=function(k,val){
+  var P=window._dlPlano;
+  if(!P||!P.itens[k]||P.salvando)return;
+  var it=P.itens[k];
+  if(it.erro||it.status==='ok')return;
+  if(val==='-1'){it.ignorar=true;it.func_id=null;}
+  else if(val===''){it.ignorar=false;it.func_id=null;it.origem='';it.confirmado=false;}
+  else{it.ignorar=false;it.func_id=parseInt(val,10);it.origem='manual';it.confirmado=false;}
+  window.dlMostrar();
+};
+window.dlConfirmarUm=function(k){
+  var P=window._dlPlano;
+  if(!P||!P.itens[k]||P.salvando)return;
+  P.itens[k].confirmado=true;
+  window.dlMostrar();
+};
+window.dlConfirmarNomes=function(){
+  var P=window._dlPlano;
+  if(!P||P.salvando)return;
+  P.itens.forEach(function(it){if(!it.ignorar&&it.status!=='ok'&&it.func_id&&it.origem==='nome')it.confirmado=true;});
+  window.dlMostrar();
+};
+window.dlCancelar=function(){
+  var P=window._dlPlano;
+  if(P&&P.salvando)return;
+  window._dlPlano=null;
+  var box=document.getElementById('dl-box');
+  if(box){box.style.display='none';box.innerHTML='';}
+};
+
+// Envia um arquivo por vez: reserva o lugar, manda ao armazenamento privado e cria o documento só dela.
+window.dlEnviar=async function(){
+  var P=window._dlPlano;
+  if(!P||P.salvando)return;
+  var nomeDoc=(document.getElementById('dl-nome')||{}).value.trim();
+  var tipo=(document.getElementById('dl-tipo')||{}).value||'outro';
+  var exige=!!(document.getElementById('dl-xa')||{}).checked;
+  if(dlValidar(P.itens,nomeDoc).length){window.dlMostrar();return;}
+  var fila=P.itens.filter(function(it){return !it.ignorar&&it.status!=='ok'&&it.func_id;});
+  if(!fila.length){window.dlMostrar();return;}
+  var nomeDe=function(id){var f=P.funcs.filter(function(x){return x.id===id;})[0];return f?f.nome:String(id);};
+  if(!confirm('Enviar "'+nomeDoc+'" para '+fila.length+' arquivo(s), cada um só para a vendedora escolhida'+(exige?', com assinatura':'')+'?'))return;
+  P.salvando=true;
+  for(var n=0;n<fila.length;n++){
+    var it=fila[n];
+    it.status='enviando...';
+    window.dlMostrar();
+    try{
+      var arq=P.arquivos[it.i];
+      var mime=DL_MIMES[it.ext];
+      var p=await docArq('preparar',{tipo_arquivo:mime,tamanho:arq.size});
+      if(!p.ok)throw new Error((p.j&&p.j.mensagem)||'não foi possível preparar o envio');
+      var fd=new FormData();
+      fd.append('cacheControl','3600');
+      fd.append('',new Blob([arq],{type:mime}));
+      var up=await fetch(p.j.upload_url,{method:'PUT',body:fd});
+      if(!up.ok)throw new Error('não foi possível enviar o arquivo');
+      var c=await docArq('criar',{nome:nomeDoc,tipo:tipo,filial_id:null,func_ids:[it.func_id],exige_assinatura:exige,arquivo_path:p.j.path,arquivo_nome:it.nome});
+      if(!c.ok)throw new Error((c.j&&c.j.mensagem)||'não foi possível registrar o documento');
+      it.status='ok';
+    }catch(e){
+      console.error(e);
+      it.status='Falhou: '+(e.message||e)+'. Dá para tentar de novo.';
+    }
+  }
+  P.salvando=false;
+  window.dlMostrar();
+  var enviados=P.itens.filter(function(it){return it.status==='ok';}).length;
+  var pendentes=P.itens.filter(function(it){return !it.ignorar&&it.status!=='ok'&&it.func_id;}).length;
+  var box=document.getElementById('dl-box');
+  if(box&&!pendentes){
+    box.insertAdjacentHTML('afterbegin','<div style="background:#E6F4EA;border-radius:8px;padding:10px;margin-bottom:8px;font-size:13px;color:#1E6B36">✅ '+enviados+' arquivo(s) enviados, cada um só para a vendedora escolhida.</div>');
+    setTimeout(function(){window._dlPlano=null;gDocs();},3500);
   }
 };
 
