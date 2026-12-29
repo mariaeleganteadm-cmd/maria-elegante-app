@@ -957,6 +957,19 @@ window.abrirDoc=async function(id){
   if(w&&S&&S.tipo!=='gestor'&&window.NAV_ATUAL==='f-docs')fDocs();
 };
 
+// Abre o arquivo assinado devolvido (gestora: de qualquer vendedora; vendedora: só o próprio).
+window.abrirDevolvido=async function(docId,funcId){
+  var w=null;
+  try{w=window.open('','_blank');}catch(x){}
+  var r=await docArq('abrir_devolvido',{documento_id:docId,func_id:funcId||null});
+  if(!r.ok||!r.j.url){
+    if(w)w.close();
+    alert((r.j&&r.j.mensagem)||'Não foi possível abrir o arquivo.');
+    return;
+  }
+  if(w){w.location.href=r.j.url;}else{window.location.href=r.j.url;}
+};
+
 // Abre o PDF de um holerite: a funcionária abre só o próprio (já compartilhado); a gestora, qualquer um.
 window.abrirHolerite=async function(id){
   var w=null;
@@ -4735,8 +4748,10 @@ async function gDocs(){
             :'ainda não abriu o arquivo');
         }
         if(r.j.exige_assinatura)partes.push(p.assinado_em?'assinou em '+fmt(p.assinado_em):'ainda não assinou');
+        if(r.j.exige_assinatura&&r.j.tem_arquivo)partes.push(p.devolvido_em?'enviou o arquivo assinado em '+fmt(p.devolvido_em):'não enviou arquivo assinado');
         if(!partes.length)partes.push('documento sem arquivo e sem assinatura');
-        hh+='<div style="padding:6px 0;border-top:1px solid var(--bd);font-size:12px"><b>'+esc(p.nome)+'</b><br><span style="color:var(--t2)">'+partes.join(' • ')+'</span></div>';
+        hh+='<div style="padding:6px 0;border-top:1px solid var(--bd);font-size:12px"><b>'+esc(p.nome)+'</b><br><span style="color:var(--t2)">'+partes.join(' • ')+'</span>'
+          +(p.devolvido_em?'<br><button class="btn" style="font-size:12px;padding:6px 10px;margin-top:4px" onclick="abrirDevolvido('+id+','+p.func_id+')"><i class="ti ti-file-check"></i> Abrir arquivo assinado</button>':'')+'</div>';
       });
       if(!r.j.pessoas.length)hh='<div style="font-size:12px;color:var(--t2)">Nenhuma destinatária ativa.</div>';
       box.innerHTML=hh;
@@ -6224,6 +6239,8 @@ async function fDocs(){
     var docs2=res2[0],ass2=res2[1];
     var pend2=docsNovos(docs2,ass2,res2[2].ok?res2[2].j.abertos:null);
     var aS2=new Set(ass2.map(function(a){return a.documento_id;}));
+    var devs2=(res2[2].ok&&res2[2].j.devolvidos)||{};
+    var fmtDev=function(iso){var dt=new Date(iso);return dt.toLocaleDateString('pt-BR')+' '+dt.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});};
     var h=tabBar+'<div class="h2">Abra os arquivos e assine quando o documento pedir.</div>';
     docs2.forEach(function(d){
       var sg=aS2.has(d.id);
@@ -6235,6 +6252,17 @@ async function fDocs(){
         +'<div style="font-size:12px;color:var(--t2);margin-top:2px">'+(exige?(sg?'✅ Assinado':'Aguardando assinatura'):'Para leitura, não precisa assinar')+'</div></div>'
         +(exige&&sg?'<span class="bx ok">Assinado</span>':'')+'</div>'
         +(d.arquivo_path?'<button class="btn bp" style="width:100%;justify-content:center;margin-top:10px" onclick="abrirDoc('+d.id+')"><i class="ti ti-file-download"></i> Abrir arquivo</button>':'')
+        +((exige&&d.arquivo_path)
+          ?'<div style="margin-top:10px;border-top:1px solid var(--bd);padding-top:10px">'
+            +(devs2[d.id]
+              ?'<div style="font-size:12px;color:var(--gd);font-weight:600;margin-bottom:6px">✅ Arquivo assinado enviado em '+fmtDev(devs2[d.id])+'</div>'
+                +'<button class="btn" style="width:100%;justify-content:center;font-size:13px" onclick="abrirDevolvido('+d.id+')"><i class="ti ti-eye"></i> Ver o que enviei</button>'
+                +'<button class="btn" style="width:100%;justify-content:center;font-size:13px;margin-top:6px" onclick="document.getElementById(\'dev-'+d.id+'\').click()"><i class="ti ti-refresh"></i> Enviar outro arquivo assinado</button>'
+              :'<div style="font-size:12px;color:var(--t2);margin-bottom:6px">Assinou o papel? Tire uma foto ou escolha o PDF assinado e envie aqui.</div>'
+                +'<button class="btn bp" style="width:100%;justify-content:center" onclick="document.getElementById(\'dev-'+d.id+'\').click()"><i class="ti ti-upload"></i> Enviar arquivo assinado</button>')
+            +'<input type="file" id="dev-'+d.id+'" accept=".pdf,.jpg,.jpeg,.png,.webp,image/*" style="display:none" onchange="devEnviar('+d.id+',this)">'
+            +'<div id="dev-st-'+d.id+'" style="font-size:12px;margin-top:6px"></div></div>'
+          :'')
         +((sg||!exige)?'':'<div class="sp" onclick="asnD('+d.id+')">'
         +'<i class="ti ti-signature" style="font-size:30px;color:var(--tdd)"></i>'
         +'<div style="margin-top:8px;font-size:13px;color:var(--tdd);font-weight:600">Toque aqui para assinar</div>'
@@ -6243,6 +6271,34 @@ async function fDocs(){
     });
     if(!docs2.length)h+='<div class="em"><i class="ti ti-file-off"></i>Nenhum documento.</div>';
     document.getElementById('ct').innerHTML=h;
+    window.devEnviar=async function(docId,input){
+      var arq=input.files&&input.files[0];
+      input.value='';
+      var st=document.getElementById('dev-st-'+docId);
+      if(!arq||!st)return;
+      var ext=dlExt(arq.name);
+      var mimes={pdf:'application/pdf',jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp'};
+      var mime=mimes[ext]||(/^image\/(jpeg|png|webp)$/.test(arq.type)?arq.type:'');
+      if(!mime){st.style.color='#E24B4A';st.textContent='Envie um PDF ou uma foto (JPG, PNG ou WEBP).';return;}
+      if(arq.size>15*1024*1024){st.style.color='#E24B4A';st.textContent='O arquivo precisa ter no máximo 15 MB.';return;}
+      if(!arq.size){st.style.color='#E24B4A';st.textContent='Arquivo vazio.';return;}
+      st.style.color='var(--t2)';st.textContent='Enviando...';
+      try{
+        var p=await docArq('preparar_devolucao',{documento_id:docId,tipo_arquivo:mime,tamanho:arq.size});
+        if(!p.ok)throw new Error((p.j&&p.j.mensagem)||'não foi possível preparar o envio');
+        var fd=new FormData();
+        fd.append('cacheControl','3600');
+        fd.append('',new Blob([arq],{type:mime}));
+        var up=await fetch(p.j.upload_url,{method:'PUT',body:fd});
+        if(!up.ok)throw new Error('não foi possível enviar o arquivo');
+        var c=await docArq('devolver',{documento_id:docId,arquivo_path:p.j.path,arquivo_nome:arq.name});
+        if(!c.ok)throw new Error((c.j&&c.j.mensagem)||'não foi possível registrar o arquivo');
+        fDocs();
+      }catch(e){
+        console.error(e);
+        st.style.color='#E24B4A';st.textContent='Falhou: '+(e.message||e)+'. Tente de novo.';
+      }
+    };
     window.asnD=async function(id){
       if(!confirm('Confirma que leu e recebeu este documento?'))return;
       await pt('documento_assinaturas',{documento_id:id,func_id:S.funcId}).catch(function(){});

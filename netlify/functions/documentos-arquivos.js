@@ -12,7 +12,10 @@
 //   minhas   -> funcionária: ids dos documentos cujo arquivo ela já abriu
 //   resumo   -> gestor: quantas pessoas abriram o arquivo de cada documento
 //   historico-> gestor: { id } -> quem abriu (quando, quantas vezes) e quem assinou
-//   remover  -> gestor: { id } apaga o arquivo e o documento
+//   remover  -> gestor: { id } apaga o arquivo e o documento (e os arquivos assinados devolvidos)
+//   preparar_devolucao -> funcionária: { documento_id, tipo_arquivo, tamanho } -> { path, upload_url } (arquivo assinado)
+//   devolver -> funcionária: { documento_id, arquivo_path, arquivo_nome } registra o arquivo assinado dela (conta como assinado)
+//   abrir_devolvido -> gestora (qualquer) ou funcionária (só o dela): { documento_id, func_id } -> { url, nome }
 //
 // Quem vê o documento (mesma regra da tela):
 //   func_ids preenchido -> só quem está na lista; senão filial_id vazio (todas) ou igual à filial da funcionária.
@@ -22,6 +25,7 @@ var identidade = require('./lib/identidade');
 
 var BUCKET = 'documentos-privados';
 var MAX_BYTES = 15 * 1024 * 1024;
+var EXT_DEV = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 var EXT = {
   'application/pdf': 'pdf',
   'image/jpeg': 'jpg',
@@ -68,6 +72,14 @@ exports.handler = async function (event) {
   var ehGestor = quem.perfil === 'gestor';
   var emp = quem.empresa_id;
   if (!emp) return resp(403, { codigo: 'SEM_PERMISSAO', mensagem: 'Usuária sem empresa vinculada.' });
+
+  // Mesma regra da tela: func_ids preenchido -> só quem está na lista; senão filial vazia (todas) ou igual à dela.
+  async function podeVer(d) {
+    if (Array.isArray(d.func_ids) && d.func_ids.length) return d.func_ids.indexOf(quem.id) >= 0;
+    var rme = await rest('GET', 'funcionarias?id=eq.' + quem.id + '&select=filial_id');
+    var minhaFilial = rme.ok && rme.j.length ? rme.j[0].filial_id : null;
+    return !d.filial_id || d.filial_id === minhaFilial;
+  }
 
   var corpo = {};
   try { corpo = JSON.parse(event.body || '{}'); } catch (e) {}
@@ -131,15 +143,7 @@ exports.handler = async function (event) {
       // mesma resposta para "não existe" e "não é para você": não revela que o documento existe
       if (!d || !d.arquivo_path) return resp(404, { codigo: 'NAO_ENCONTRADO', mensagem: 'Arquivo não encontrado.' });
       if (!ehGestor) {
-        var pode = false;
-        if (Array.isArray(d.func_ids) && d.func_ids.length) {
-          pode = d.func_ids.indexOf(quem.id) >= 0;
-        } else {
-          var rme = await rest('GET', 'funcionarias?id=eq.' + quem.id + '&select=filial_id');
-          var minhaFilial = rme.ok && rme.j.length ? rme.j[0].filial_id : null;
-          pode = !d.filial_id || d.filial_id === minhaFilial;
-        }
-        if (!pode) return resp(404, { codigo: 'NAO_ENCONTRADO', mensagem: 'Arquivo não encontrado.' });
+        if (!(await podeVer(d))) return resp(404, { codigo: 'NAO_ENCONTRADO', mensagem: 'Arquivo não encontrado.' });
       }
       var rsg = await fetch(sbUrl + '/storage/v1/object/sign/' + BUCKET + '/' + d.arquivo_path, { method: 'POST', headers: H, body: JSON.stringify({ expiresIn: 60 }) });
       var jsg = {};
@@ -162,11 +166,76 @@ exports.handler = async function (event) {
       return resp(200, { url: urlStorage(jsg.signedURL), nome: d.arquivo_nome || d.nome });
     }
 
+    // ── funcionária: reserva o lugar do arquivo assinado ──
+    if (acao === 'preparar_devolucao') {
+      var idP = inteiro(corpo.documento_id, 1, 9007199254740991);
+      var extD = EXT_DEV[String(corpo.tipo_arquivo || '')];
+      var tamD = inteiro(corpo.tamanho, 1, MAX_BYTES);
+      if (!idP) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Documento inválido.' });
+      if (!extD) return resp(400, { codigo: 'TIPO_INVALIDO', mensagem: 'Envie um PDF ou uma foto (JPG, PNG ou WEBP).' });
+      if (!tamD) return resp(400, { codigo: 'TAMANHO_INVALIDO', mensagem: 'O arquivo precisa ter no máximo 15 MB.' });
+      var rdp = await rest('GET', 'documentos?id=eq.' + idP + '&empresa_id=eq.' + emp + '&select=id,filial_id,func_ids,exige_assinatura');
+      var dp = rdp.ok && rdp.j.length ? rdp.j[0] : null;
+      if (!dp || dp.exige_assinatura === false || !(await podeVer(dp))) return resp(404, { codigo: 'NAO_ENCONTRADO', mensagem: 'Documento não encontrado.' });
+      var pathD = emp + '/dev/' + crypto.randomUUID() + '.' + extD;
+      var rsd = await fetch(sbUrl + '/storage/v1/object/upload/sign/' + BUCKET + '/' + pathD, { method: 'POST', headers: H, body: '{}' });
+      var jsd = {};
+      try { jsd = await rsd.json(); } catch (e) {}
+      if (!rsd.ok || !jsd.url) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível preparar o envio do arquivo.' });
+      return resp(200, { path: pathD, upload_url: urlStorage(jsd.url) });
+    }
+
+    // ── funcionária: registra o arquivo assinado (já enviado). Troca o anterior, se houver. ──
+    if (acao === 'devolver') {
+      var idV = inteiro(corpo.documento_id, 1, 9007199254740991);
+      var apd = String(corpo.arquivo_path || '');
+      if (!idV) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Documento inválido.' });
+      if (!new RegExp('^' + emp + '/dev/[0-9a-f-]{36}\\.(pdf|jpg|png|webp)$').test(apd)) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Arquivo inválido.' });
+      var rdv = await rest('GET', 'documentos?id=eq.' + idV + '&empresa_id=eq.' + emp + '&select=id,filial_id,func_ids,exige_assinatura');
+      var dv = rdv.ok && rdv.j.length ? rdv.j[0] : null;
+      if (!dv || dv.exige_assinatura === false || !(await podeVer(dv))) return resp(404, { codigo: 'NAO_ENCONTRADO', mensagem: 'Documento não encontrado.' });
+      var riv = await fetch(sbUrl + '/storage/v1/object/info/' + BUCKET + '/' + apd, { headers: H });
+      if (!riv.ok) return resp(400, { codigo: 'ARQUIVO_NAO_ENVIADO', mensagem: 'O arquivo não chegou ao servidor. Tente enviar de novo.' });
+      // um arquivo só pode pertencer a um registro (ninguém reaproveita o caminho de outra pessoa)
+      var ruso = await rest('GET', 'documento_devolvidos?arquivo_path=eq.' + encodeURIComponent(apd) + '&select=id');
+      if (!ruso.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível registrar o arquivo.' });
+      if (ruso.j.length) return resp(409, { codigo: 'ARQUIVO_EM_USO', mensagem: 'Este arquivo já foi registrado.' });
+      var rant = await rest('GET', 'documento_devolvidos?documento_id=eq.' + idV + '&func_id=eq.' + quem.id + '&select=id,arquivo_path');
+      if (!rant.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível registrar o arquivo.' });
+      var nomeV = String(corpo.arquivo_nome || '').slice(0, 200);
+      var rgv;
+      if (rant.j.length) rgv = await rest('PATCH', 'documento_devolvidos?id=eq.' + rant.j[0].id, { arquivo_path: apd, arquivo_nome: nomeV, enviado_em: new Date().toISOString() });
+      else rgv = await rest('POST', 'documento_devolvidos', { empresa_id: emp, documento_id: idV, func_id: quem.id, arquivo_path: apd, arquivo_nome: nomeV });
+      if (!rgv.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível registrar o arquivo.' });
+      if (rant.j.length) await fetch(sbUrl + '/storage/v1/object/' + BUCKET + '/' + rant.j[0].arquivo_path, { method: 'DELETE', headers: H });
+      // devolver o arquivo assinado conta como assinatura do documento
+      var rja = await rest('GET', 'documento_assinaturas?documento_id=eq.' + idV + '&func_id=eq.' + quem.id + '&select=id');
+      if (rja.ok && !rja.j.length) await rest('POST', 'documento_assinaturas', { documento_id: idV, func_id: quem.id, observacao: 'arquivo assinado enviado' });
+      return resp(200, { ok: true });
+    }
+
+    // ── link temporário do arquivo assinado: gestora qualquer; funcionária só o dela ──
+    if (acao === 'abrir_devolvido') {
+      var idO = inteiro(corpo.documento_id, 1, 9007199254740991);
+      var fO = ehGestor ? inteiro(corpo.func_id, 1, 9007199254740991) : quem.id;
+      if (!idO || !fO) return resp(400, { codigo: 'DADOS_INVALIDOS', mensagem: 'Dados inválidos.' });
+      var rdo = await rest('GET', 'documento_devolvidos?documento_id=eq.' + idO + '&func_id=eq.' + fO + '&empresa_id=eq.' + emp + '&select=arquivo_path,arquivo_nome');
+      if (!rdo.ok || !rdo.j.length) return resp(404, { codigo: 'NAO_ENCONTRADO', mensagem: 'Arquivo não encontrado.' });
+      var rso = await fetch(sbUrl + '/storage/v1/object/sign/' + BUCKET + '/' + rdo.j[0].arquivo_path, { method: 'POST', headers: H, body: JSON.stringify({ expiresIn: 60 }) });
+      var jso = {};
+      try { jso = await rso.json(); } catch (e) {}
+      if (!rso.ok || !jso.signedURL) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível abrir o arquivo agora.' });
+      return resp(200, { url: urlStorage(jso.signedURL), nome: rdo.j[0].arquivo_nome || 'arquivo-assinado' });
+    }
+
     // ── funcionária: quais documentos ela já abriu (para o aviso de "novo") ──
     if (acao === 'minhas') {
       var rmi = await rest('GET', 'documento_leituras?func_id=eq.' + quem.id + '&select=documento_id');
       if (!rmi.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível carregar.' });
-      return resp(200, { abertos: rmi.j.map(function (x) { return x.documento_id; }) });
+      var rdev = await rest('GET', 'documento_devolvidos?func_id=eq.' + quem.id + '&select=documento_id,enviado_em');
+      var devs = {};
+      if (rdev.ok) rdev.j.forEach(function (x) { devs[x.documento_id] = x.enviado_em; });
+      return resp(200, { abertos: rmi.j.map(function (x) { return x.documento_id; }), devolvidos: devs });
     }
 
     // ── gestor: quantas pessoas abriram o arquivo de cada documento ──
@@ -193,12 +262,15 @@ exports.handler = async function (event) {
       var rh = await Promise.all([
         rest('GET', 'funcionarias?ativa=eq.true&login=neq.admin&empresa_id=eq.' + emp + filtro + '&select=id,nome,filial_id&order=nome.asc'),
         rest('GET', 'documento_leituras?documento_id=eq.' + idH + '&select=func_id,primeira_abertura,ultima_abertura,total_aberturas'),
-        rest('GET', 'documento_assinaturas?documento_id=eq.' + idH + '&select=func_id,assinado_em')
+        rest('GET', 'documento_assinaturas?documento_id=eq.' + idH + '&select=func_id,assinado_em'),
+        rest('GET', 'documento_devolvidos?documento_id=eq.' + idH + '&select=func_id,enviado_em,arquivo_nome')
       ]);
-      if (!rh[0].ok || !rh[1].ok || !rh[2].ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível carregar o histórico.' });
+      if (!rh[0].ok || !rh[1].ok || !rh[2].ok || !rh[3].ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível carregar o histórico.' });
       var lei = {}, asn = {};
       rh[1].j.forEach(function (x) { lei[x.func_id] = x; });
       rh[2].j.forEach(function (x) { asn[x.func_id] = x; });
+      var dev = {};
+      rh[3].j.forEach(function (x) { dev[x.func_id] = x; });
       var pessoas = rh[0].j.map(function (p) {
         var l = lei[p.id], a = asn[p.id];
         return {
@@ -206,7 +278,9 @@ exports.handler = async function (event) {
           primeira_abertura: l ? l.primeira_abertura : null,
           ultima_abertura: l ? l.ultima_abertura : null,
           total_aberturas: l ? l.total_aberturas : 0,
-          assinado_em: a ? a.assinado_em : null
+          assinado_em: a ? a.assinado_em : null,
+          devolvido_em: dev[p.id] ? dev[p.id].enviado_em : null,
+          devolvido_nome: dev[p.id] ? dev[p.id].arquivo_nome : null
         };
       });
       return resp(200, { tem_arquivo: !!dh.arquivo_path, exige_assinatura: dh.exige_assinatura !== false, pessoas: pessoas });
@@ -223,6 +297,14 @@ exports.handler = async function (event) {
         var rdel = await fetch(sbUrl + '/storage/v1/object/' + BUCKET + '/' + rr.j[0].arquivo_path, { method: 'DELETE', headers: H });
         if (!rdel.ok && rdel.status !== 404) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível apagar o arquivo.' });
       }
+      var rdvs = await rest('GET', 'documento_devolvidos?documento_id=eq.' + idR + '&select=arquivo_path');
+      if (rdvs.ok) {
+        for (var q = 0; q < rdvs.j.length; q++) {
+          var rdq = await fetch(sbUrl + '/storage/v1/object/' + BUCKET + '/' + rdvs.j[q].arquivo_path, { method: 'DELETE', headers: H });
+          if (!rdq.ok && rdq.status !== 404) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível apagar os arquivos assinados.' });
+        }
+      }
+      await rest('DELETE', 'documento_devolvidos?documento_id=eq.' + idR);
       await rest('DELETE', 'documento_assinaturas?documento_id=eq.' + idR);
       var rdoc = await rest('DELETE', 'documentos?id=eq.' + idR + '&empresa_id=eq.' + emp);
       if (!rdoc.ok) return resp(502, { codigo: 'FALHA', mensagem: 'Não foi possível remover o documento.' });
